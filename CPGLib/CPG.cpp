@@ -174,6 +174,11 @@ void CPG::addChild(unsigned parentID, unsigned newID) {
 
   // reset node
   _nodes[newID].setIsActive(true);
+  // The slot may have held a deleted node: drop its connections, noise and
+  // phase offset, which the new node would otherwise keep without showing them.
+  _nodes[newID].clearInputs();
+  _nodes[newID].setSelfNoiseAmount(0.0);
+  _nodes[newID].clearNodeOutputDelay();
   _nodes[newID].clone(_nodes[parentID]);
   _nodes[newID].addInput(_nodes[parentID]);
   _nodes[newID].setParent(parentID);

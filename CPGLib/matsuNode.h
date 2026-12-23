@@ -275,6 +275,10 @@ public:
   /// the length of the delay line - for use in phase offsets between nodes
   void setNodeOutputDelay(unsigned samples);
 
+  /// Removes the output delay altogether, as in a newly made node.
+  /// setNodeOutputDelay(0) gives the minimum delay instead.
+  void clearNodeOutputDelay();
+
   // HIERARCHY HANDLING
 
   void setParent(unsigned nodeID);

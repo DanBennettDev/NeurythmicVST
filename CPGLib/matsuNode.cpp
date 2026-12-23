@@ -620,6 +620,10 @@ void MatsuNode::setDelayLineLength(unsigned length) {
   matsuParams.out.resize(length);
 }
 
+void MatsuNode::clearNodeOutputDelay() {
+  _nodeOutputDelay = 0;
+}
+
 void MatsuNode::setNodeOutputDelay(unsigned samples) {
   if (samples < MIN_DELAY_LENGTH) {
     samples = MIN_DELAY_LENGTH;

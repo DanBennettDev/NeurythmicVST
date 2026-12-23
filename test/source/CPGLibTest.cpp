@@ -265,3 +265,26 @@ TEST(CPGLib, IsIdleReturnsFalseDuringStep)
     
     EXPECT_TRUE(engine.isIdle());
 }
+
+// A deleted node leaves its slot to the next new node. The new node must not
+// keep the old one's connections, noise or phase offset.
+TEST(CPGLib, NewNodeInReusedSlotStartsClean)
+{
+    MatsuokaEngine engine;
+    engine.addChild(0, 1);
+    engine.addChild(0, 2);
+    engine.setConnection(0, 2, 0.5);
+    engine.setNodeSelfNoise(2, 0.3);
+    engine.setNodePhaseOffset(2, 0.4);
+    engine.doQueuedActions();
+
+    engine.deleteNode(2);
+    engine.addChild(1, 2);
+    engine.doQueuedActions();
+
+    const auto inputs = engine.getInputs(2);
+    ASSERT_EQ(inputs.size(), 1u);
+    EXPECT_EQ(inputs[0].sourceID, 1u);
+    EXPECT_DOUBLE_EQ(engine.getNodeSelfNoise(2), 0.0);
+    EXPECT_DOUBLE_EQ(engine.getNodePhaseOffset(2), 0.0);
+}
