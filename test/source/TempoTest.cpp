@@ -53,13 +53,50 @@ TEST(HostGrid, AppliedToFollowHostNodes) {
   MatsuokaEngine engine(44100);
   neurythmic::NetworkController ctrl(engine, neurythmic::ConfigManager::get());
   const int child = ctrl.createChild(0);
-
-  EXPECT_TRUE(ctrl.getNodeQuantiseGridFollowHost(child));
+  ctrl.setNodeQuantiseGridFollowHost(child, true);
 
   ctrl.applyHostGrid(MatsuokaEngine::gridType::_24th);
   EXPECT_EQ(engine.getNodeQuantiser_Grid(child),
             MatsuokaEngine::gridType::_24th);
   EXPECT_EQ(ctrl.getNodeQuantiseGrid(child), MatsuokaEngine::gridType::_24th);
+}
+
+TEST(HostGrid, NewNodesPlayFreely) {
+  MatsuokaEngine engine(44100);
+  neurythmic::NetworkController ctrl(engine, neurythmic::ConfigManager::get());
+  ctrl.applyHostGrid(MatsuokaEngine::gridType::_32nd);
+  const int child = ctrl.createChild(0);
+  ctrl.applyHostGrid(MatsuokaEngine::gridType::_32nd);
+
+  EXPECT_FALSE(ctrl.getNodeQuantiseGridFollowHost(child));
+  EXPECT_EQ(ctrl.getNodeQuantiseGrid(child),
+            MatsuokaEngine::gridType::unQuantised);
+  EXPECT_EQ(engine.getNodeQuantiser_Grid(child),
+            MatsuokaEngine::gridType::unQuantised);
+}
+
+TEST(HostGrid, SavedFollowHostNodesStayQuantised) {
+  // A network saved before new nodes became free keeps its grid, also when it
+  // predates the follow-host property.
+  for (const bool hasProperty : {true, false}) {
+    MatsuokaEngine engine(44100);
+    neurythmic::NetworkController ctrl(engine,
+                                       neurythmic::ConfigManager::get());
+    const int child = ctrl.createChild(0);
+    auto saved = ctrl.getTree().createCopy();
+    auto node = neurythmic::NetworkState::getNode(saved, child);
+    if (hasProperty)
+      node.setProperty(neurythmic::NetworkState::Props::gridFollowHost, true,
+                       nullptr);
+    else
+      node.removeProperty(neurythmic::NetworkState::Props::gridFollowHost,
+                          nullptr);
+
+    ctrl.rebuild(saved);
+    ctrl.applyHostGrid(MatsuokaEngine::gridType::_32nd);
+    EXPECT_EQ(engine.getNodeQuantiser_Grid(child),
+              MatsuokaEngine::gridType::_32nd);
+  }
 }
 
 TEST(HostGrid, ExplicitGridOptsOut) {

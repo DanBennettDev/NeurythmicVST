@@ -1040,7 +1040,8 @@ void NetworkController::setNodeParameterDefaults(juce::ValueTree node) {
   node.setProperty(NetworkState::Props::quantMultiple, 8.0, nullptr);
   node.setProperty(NetworkState::Props::quantOffset, 0.0, nullptr);
   node.setProperty(NetworkState::Props::quantAmount, 1.0, nullptr);
-  node.setProperty(NetworkState::Props::gridFollowHost, true, nullptr);
+  // New nodes play freely until the user picks a grid or "Host".
+  node.setProperty(NetworkState::Props::gridFollowHost, false, nullptr);
 
   const int id = static_cast<int>(node.getProperty(NetworkState::Props::id));
   node.setProperty(NetworkState::Props::volume,

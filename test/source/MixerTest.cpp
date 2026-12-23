@@ -5,7 +5,9 @@
 #include "Neurythmic/MenuValues.h"
 #include "Neurythmic/MixerSnapshot.h"
 #include "Neurythmic/NetworkController.h"
+#include "Neurythmic/MainMenu.h"
 #include "Neurythmic/PluginProcessor.h"
+#include "Neurythmic/PresetManager.h"
 
 namespace {
 
@@ -147,4 +149,22 @@ TEST(Mixer, NoteOctaveSemitoneHelpers) {
   EXPECT_EQ(neurythmic::MenuValues::noteSemitone(60), 0);
   EXPECT_EQ(neurythmic::MenuValues::noteOctave(69), 4);
   EXPECT_EQ(neurythmic::MenuValues::noteSemitone(69), 9);
+}
+
+// ---------------------------------------------------------------------------
+// The CPG tab shows and sets the overall quantise amount
+// ---------------------------------------------------------------------------
+
+TEST(MainMenuQuantise, SliderFollowsAndSetsTheParameter) {
+  neurythmic::PluginProcessor processor;
+  neurythmic::PresetManager presets(processor.getController(), &processor);
+  neurythmic::MainMenu menu(processor.getController(), presets, processor);
+  auto* slider = dynamic_cast<juce::Slider*>(
+      menu.findChildWithID("masterQuantAmount"));
+  ASSERT_NE(slider, nullptr);
+  auto* amount = processor.getAPVTS().getRawParameterValue("masterQuantAmount");
+  EXPECT_NEAR(slider->getValue(), amount->load(), 1e-6);
+
+  slider->setValue(0.25, juce::sendNotificationSync);
+  EXPECT_NEAR(amount->load(), 0.25f, 1e-6);
 }

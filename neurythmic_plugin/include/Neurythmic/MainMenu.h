@@ -51,6 +51,10 @@ private:
   juce::ToggleButton _fireOnPeak{"Fire on Peak"};
   std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>
       _fireOnPeakAttachment;
+  juce::Label _quantiseLabel{"", "Quantise Amount"};
+  juce::Slider _quantiseAmount;
+  std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>
+      _quantiseAttachment;
   juce::Label _version;
 
   // Mixer tab
