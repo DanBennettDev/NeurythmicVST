@@ -92,8 +92,8 @@ double MatsuNode::getOutput(bool forceStateVal) const {
 double MatsuNode::getOutput(unsigned samplesDelay,
                             bool startAtPhaseOffset) const {
   samplesDelay += startAtPhaseOffset ? _nodeOutputDelay : 0;
-  if (samplesDelay > matsuParams.out.size()) {
-    samplesDelay = (unsigned)matsuParams.out.size();
+  if (samplesDelay >= matsuParams.out.size()) {
+    samplesDelay = (unsigned)matsuParams.out.size() - 1;
   }
   return matsuParams.out.getDelayed(samplesDelay);
 }

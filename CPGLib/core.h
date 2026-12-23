@@ -25,7 +25,7 @@
 // If 32 nodes are active, and all running at slowest frequency (improbable
 // case) then 20000 sample lines results in c 3mb total allocated to delay
 // lines.
-#define MAX_DELAYLINE_LENGTH 20000
+#define MAX_DELAYLINE_LENGTH 2500000
 
 // This sets the length at initialisation - see above for discussion, for
 // present I have opted to set to max from start to avoid any memory
@@ -69,7 +69,7 @@
 
 /// min stable freq currently seems to be c 0.2
 /// This is ok for present uses, but in future it might be worth investigating
-#define MIN_NODE_FREQ 0.2f
+#define MIN_NODE_FREQ 0.02f
 
 // DEBUGGING
 

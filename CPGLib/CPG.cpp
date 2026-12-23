@@ -226,7 +226,15 @@ void CPG::deleteNode(unsigned nodeID) {
 }
 
 void CPG::clear() {
-  create(T1_INIT, T2_INIT, C_INIT, C_INIT, B_INIT, G_INIT);
+  // Remove all nodes but keep the network-wide oscillator settings: waveshape,
+  // frequency compensation and the root state used for bar sync.
+  double t1, t2, c1, c2, b, g;
+  getRootParams(t1, t2, c1, c2, b, g);
+  const double compensation = _nodes[0].getFreqCompensation();
+  const auto zeroState = _zeroState;
+  create(T1_INIT, T1_INIT * (t2 / t1), c1, c2, b, g);
+  setFreqCompensation(compensation);
+  _zeroState = zeroState;
 }
 
 void CPG::setSampleRate(unsigned sampleRate) {
@@ -304,9 +312,7 @@ void CPG::setNodeFrequency(unsigned nodeID, double freq, bool inherit) {
 
   // update delayline sizes (used for phase offset so should accomodate cycle
   // length)
-  if (nodeID == 0) {
-    setNodeDelayLine(nodeID, freq);
-  }
+  setNodeDelayLine(nodeID, freq);
   for (auto child : getNode(nodeID).getChildIDs()) {
     setNodeDelayLine(child, getNode(nodeID).getFrequency(_sampleRate));
   }

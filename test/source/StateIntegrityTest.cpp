@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "Neurythmic/Neurythmic.h"
@@ -266,4 +269,93 @@ TEST(PresetState, LoadWhilePlayingReappliesHostRoot) {
   // next block must restore the host bar root (0.5 Hz at 120 BPM 4/4).
   processor.processBlock(buffer, midi);
   EXPECT_NEAR(processor.getEngine().getNodeFrequency(0), 0.5, 1e-4);
+}
+
+// ---------------------------------------------------------------------------
+// Loading a preset must restore the network that was saved
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Highest root output over `seconds`, after `seconds` to settle.
+double rootPeak(MatsuokaEngine& engine, double seconds) {
+  const int samples = static_cast<int>(seconds * engine.getSampleRate());
+  for (int i = 0; i < samples; ++i)
+    engine.step();
+  double peak = 0.0;
+  for (int i = 0; i < samples; ++i) {
+    engine.step();
+    peak = std::max(peak, engine.getNodeOutput(0));
+  }
+  return peak;
+}
+
+}  // namespace
+
+TEST(PresetLoading, NodeSpeedsFollowTheLoadedRoot) {
+  neurythmic::PluginProcessor source;
+  auto& controller = source.getController();
+  controller.setRootFrequency(0.5);
+  const int child = controller.createChild(0);
+  controller.setNodeFrequencyMultiple(child, 3.0);
+  juce::MemoryBlock state;
+  source.getStateInformation(state);
+
+  neurythmic::PluginProcessor loaded;  // starts with another root frequency
+  loaded.setStateInformation(state.getData(),
+                             static_cast<int>(state.getSize()));
+  EXPECT_NEAR(loaded.getEngine().getNodeFrequency(0), 0.5, 0.01);
+  EXPECT_NEAR(loaded.getEngine().getNodeFrequency(child), 1.5, 0.01);
+}
+
+TEST(PresetLoading, KeepsTheWaveshape) {
+  neurythmic::PluginProcessor processor;
+  const double before = rootPeak(processor.getEngine(), 4.0);
+  juce::MemoryBlock state;
+  processor.getStateInformation(state);
+  processor.setStateInformation(state.getData(),
+                                static_cast<int>(state.getSize()));
+  EXPECT_NEAR(rootPeak(processor.getEngine(), 4.0), before, 0.01 * before);
+}
+
+TEST(PresetLoading, RestoresPhaseOffsetOfParentConnection) {
+  neurythmic::PluginProcessor source;
+  auto& controller = source.getController();
+  const int child = controller.createChild(0);
+  controller.updateConnectionPhase(0, child, 0.4);
+  juce::MemoryBlock state;
+  source.getStateInformation(state);
+
+  neurythmic::PluginProcessor loaded;
+  loaded.setStateInformation(state.getData(),
+                             static_cast<int>(state.getSize()));
+  EXPECT_NEAR(loaded.getEngine().getNodeInputPhase(child, 0), 0.4, 0.01);
+}
+
+TEST(PresetLoading, NoPhaseOffsetMeansNoOutputDelay) {
+  neurythmic::PluginProcessor source;
+  const int child = source.getController().createChild(0);
+  const double fresh = source.getEngine().getNodePhaseOffset(child);
+  juce::MemoryBlock state;
+  source.getStateInformation(state);
+
+  neurythmic::PluginProcessor loaded;
+  loaded.setStateInformation(state.getData(),
+                             static_cast<int>(state.getSize()));
+  EXPECT_DOUBLE_EQ(loaded.getEngine().getNodePhaseOffset(child), fresh);
+}
+
+TEST(PresetLoading, SlowNodesTakeLongPhaseOffsets) {
+  MatsuokaEngine engine(48000);
+  engine.setNodeFrequency(0, 0.1, false);
+  engine.addChild(0, 1);
+  engine.setNodeFrequency(1, 0.1, false);
+  engine.doQueuedActions();
+  engine.setNodePhaseOffset(1, 0.9);
+  engine.doQueuedActions();
+  EXPECT_NEAR(engine.getNodeFrequency(1), 0.1, 0.005);
+  EXPECT_NEAR(engine.getNodePhaseOffset(1), 0.9, 0.01);
+  for (int i = 0; i < 1000; ++i)
+    engine.step();
+  EXPECT_TRUE(std::isfinite(engine.getNodeOutput(1)));
 }
