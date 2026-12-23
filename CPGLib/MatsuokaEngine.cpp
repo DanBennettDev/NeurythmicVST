@@ -148,6 +148,7 @@ void MatsuokaEngine::step() {
     // check if in config state, and progress if so
     updateFreqCompensationState();
     _stepCounter++;
+    _stepsSinceReset++;
     _idle = true;
   }
 }
@@ -226,9 +227,10 @@ double MatsuokaEngine::getFrequencyCompensation() const {
 // QUEUEING FUNCTIONS
 
 void MatsuokaEngine::clear() {
-  void (CPG::*fptr)(void) = &CPG::clear;
-
-  std::function<void()> fn = std::bind(fptr, &_cpg);
+  std::function<void()> fn = [this] {
+    _cpg.clear();
+    _stepsSinceReset = 0;
+  };
 
   std::lock_guard<std::mutex> lock(_actions_mutex);
   _actions.push(fn);
@@ -259,8 +261,16 @@ unsigned MatsuokaEngine::addNode(unsigned newID) {
 }
 
 void MatsuokaEngine::reset() {
-  void (CPG::*fptr)() = &CPG::reset;
-  std::function<void()> fn = std::bind(fptr, &_cpg);
+  std::function<void()> fn = [this] {
+    _cpg.reset();
+    _stepsSinceReset = 0;
+    // let 'sync once' children synchronise again after a reset
+    for (auto id : _cpg.getNodeList()) {
+      if (_syncedOnce[id])
+        _cpg.setNodeSynchMode(id, synchMode::synchOnce);
+      _syncedOnce[id] = false;
+    }
+  };
 
   std::lock_guard<std::mutex> lock(_actions_mutex);
   _actions.push(fn);
@@ -418,8 +428,11 @@ void MatsuokaEngine::setNodeSelfNoise(unsigned nodeID, double amount) {
 }
 
 void MatsuokaEngine::setNodeSynchMode(unsigned nodeID, synchMode mode) {
-  void (CPG::*fptr)(unsigned, synchMode) = &CPG::setNodeSynchMode;
-  std::function<void()> fn = std::bind(fptr, &_cpg, nodeID, mode);
+  std::function<void()> fn = [this, nodeID, mode] {
+    _cpg.setNodeSynchMode(nodeID, mode);
+    if (nodeID < MAX_NODES)
+      _syncedOnce[nodeID] = false;
+  };
 
   std::lock_guard<std::mutex> lock(_actions_mutex);
   _actions.push(fn);
@@ -626,11 +639,21 @@ void MatsuokaEngine::fillOutputs() {
         _outputs.push_back(e);
         if (_eventCallback)
           _eventCallback(0, 1.0f);
-        synchroniseChildren(thisNode.getChildIDs());
+        // 'Sync once' children wait for a peak of the root (see below), so that a
+        // network starts in the same way with and without a host.
+        synchroniseChildren(thisNode.getChildIDs(), false);
+        _awaitingRootPeak = true;
         ++iter;
         continue;
       }
       if (_suppressNaturalRootEvents) {
+        // The bar sync resets the root's zero-crossing history, so firstPeak
+        // never fires here: find the first peak after the bar line directly.
+        if (_awaitingRootPeak &&
+            thisNode.getOutput(0, false) < thisNode.getOutput(1, false)) {
+          _awaitingRootPeak = false;
+          synchroniseChildren(thisNode.getChildIDs(), true, false);
+        }
         ++iter;
         continue;
       }
@@ -717,15 +740,23 @@ void MatsuokaEngine::doFreqCompensationCalcs() {
   quitFrequencyCompensationCalcs();
 }
 
-void MatsuokaEngine::synchroniseChildren(std::vector<unsigned> childIDs) {
+void MatsuokaEngine::synchroniseChildren(std::vector<unsigned> childIDs,
+                                         bool once,
+                                         bool locked) {
   for (auto id : childIDs) {
-    if (_cpg.getNodeSynchMode(id) == synchMode::synchLock) {
+    if (locked && _cpg.getNodeSynchMode(id) == synchMode::synchLock) {
       _cpg.reset(id);
-      return;
+      continue;
     }
-    if (_cpg.getNodeSynchMode(id) == synchMode::synchOnce) {
+    if (once && _cpg.getNodeSynchMode(id) == synchMode::synchOnce) {
+      // Children of the root wait until it has run for most of a cycle: by then
+      // the delay lines behind the phase offsets hold real signal.
+      if (_cpg.getNode(id).getParentID() == 0 &&
+          (double)_stepsSinceReset * getNodeFrequency(0) < 0.9 * _sampleRate)
+        continue;
       _cpg.reset(id);
       _cpg.setNodeSynchMode(id, synchMode::free);
+      _syncedOnce[id] = true;
     }
   }
 }
