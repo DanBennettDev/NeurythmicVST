@@ -101,8 +101,8 @@ public:
   void setNodeQuantiseAmount(int nodeId, float amount);
   float getNodeQuantiseAmount(int nodeId) const;
 
-  // Phase 7: a node's grid follows the host time signature by default; choosing
-  // an explicit grid (setNodeQuantiseGrid) opts out for that node.
+  // Phase 7: a node's grid can follow the host time signature. New nodes have no
+  // grid; choosing an explicit grid (setNodeQuantiseGrid) also opts out.
   bool getNodeQuantiseGridFollowHost(int nodeId) const;
   void setNodeQuantiseGridFollowHost(int nodeId, bool follow);
   // Applies a host-derived grid to every "follow host" node (message thread).

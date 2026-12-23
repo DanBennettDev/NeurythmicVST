@@ -22,6 +22,8 @@ MainMenu::MainMenu(NetworkController& controller,
   addAndMakeVisible(_savePreset);
   addAndMakeVisible(_loadPreset);
   addAndMakeVisible(_fireOnPeak);
+  addAndMakeVisible(_quantiseLabel);
+  addAndMakeVisible(_quantiseAmount);
   addAndMakeVisible(_mixer);
   addAndMakeVisible(_version);
 
@@ -47,6 +49,20 @@ MainMenu::MainMenu(NetworkController& controller,
   _fireOnPeakAttachment =
       std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
           _processor.getAPVTS(), "fireOnPeak", _fireOnPeak);
+
+  _quantiseLabel.setFont(juce::Font(juce::FontOptions().withHeight(12.0f)));
+  _quantiseLabel.setColour(juce::Label::textColourId, MenuTheme::labelColour);
+  _quantiseAmount.setComponentID("masterQuantAmount");
+  _quantiseAmount.setSliderStyle(juce::Slider::LinearHorizontal);
+  _quantiseAmount.setTextBoxStyle(juce::Slider::TextBoxRight, false, 46, 18);
+  _quantiseAmount.setTooltip(
+      "How strongly nodes that have a grid are pulled to it. 0: no quantising. "
+      "Nodes without a grid are not affected.");
+  _quantiseAttachment =
+      std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
+          _processor.getAPVTS(), "masterQuantAmount", _quantiseAmount);
+  _quantiseAmount.setNumDecimalPlacesToDisplay(2);
+
   _tabClose.onClick = [this] {
     if (onClose)
       onClose();
@@ -76,6 +92,8 @@ void MainMenu::setTab(int tab) {
   _savePreset.setVisible(cpg);
   _loadPreset.setVisible(cpg);
   _fireOnPeak.setVisible(cpg);
+  _quantiseLabel.setVisible(cpg);
+  _quantiseAmount.setVisible(cpg);
   _version.setVisible(cpg);
   _mixer.setVisible(!cpg);
   resized();
@@ -105,6 +123,9 @@ void MainMenu::resized() {
     _loadPreset.setBounds(area.removeFromTop(28));
     area.removeFromTop(10);
     _fireOnPeak.setBounds(area.removeFromTop(24));
+    area.removeFromTop(10);
+    _quantiseLabel.setBounds(area.removeFromTop(16));
+    _quantiseAmount.setBounds(area.removeFromTop(22));
   } else {
     _mixer.setBounds(area);
   }
