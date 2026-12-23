@@ -17,6 +17,12 @@ struct TempoInfo {
   bool hasPpq = false;
   double ppqPosition = 0.0;
 
+  // Loop state. A host may report that it loops without giving the points.
+  bool isLooping = false;
+  bool hasLoopPoints = false;
+  double ppqLoopStart = 0.0;
+  double ppqLoopEnd = 0.0;
+
   // Host time signature (numerator/denominator).
   int timeSigNumerator = 4;
   int timeSigDenominator = 4;
@@ -38,6 +44,14 @@ double beatsPerBarForSignature(int numerator, int denominator);
 bool isPositionJump(double previousPpq,
                     double currentPpq,
                     double expectedDelta);
+
+// True when a jump is the host going round its loop, not a seek: the host says it
+// loops, the position went backwards and, if the loop points are known, playback
+// left near the loop end and arrived near the loop start. `blockLength` is in
+// quarter notes.
+bool isLoopJump(const TempoInfo& info,
+                double previousPpq,
+                double blockLength);
 
 // Seam around tempo/transport so the audio-thread logic is unit-testable
 // without a real DAW. The real implementation wraps juce::AudioPlayHead;

@@ -221,6 +221,7 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
       _lastTempo.timeSigNumerator, _lastTempo.timeSigDenominator);
   const double ppq = _lastTempo.ppqPosition;
   bool resync = false;
+  bool looped = false;
 
   if (_lastTempo.hasPpq) {
     const double reportedSampleRate = getSampleRate();
@@ -235,8 +236,12 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
 
     if (_lastTempo.isPlaying) {
       if (_wasPlaying && _hasLastPpq) {
-        if (isPositionJump(_lastPpq, ppq, expectedDelta))
+        if (isPositionJump(_lastPpq, ppq, expectedDelta)) {
           resync = true;
+          // A host may split a block at the loop point: allow for the longer one.
+          looped = isLoopJump(_lastTempo, _lastPpq,
+                              std::max(expectedDelta, _lastBlockLength));
+        }
       } else if (!_wasPlaying) {
         // First start, or resume after a stop. A pure pause (same ppq, within
         // one block of normal advance) continues; a reset/seek while stopped
@@ -252,14 +257,22 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
     }
 
     _lastPpq = ppq;
+    _lastBlockLength = expectedDelta;
     _hasLastPpq = true;
   }
   _wasPlaying = _lastTempo.isPlaying;
 
   if (resync) {
     _engine.reset();
-    _engine.clearQuantiserEvents();
-    _engine.seekQuantiserToBars(ppq / beatsPerBar);
+    // Notes sound a quarter of a beat after they are detected. Round a loop,
+    // the waiting notes belong at the start of the next pass; after any other
+    // jump they are stale.
+    if (looped) {
+      _engine.loopQuantiserToBars(ppq / beatsPerBar);
+    } else {
+      _engine.clearQuantiserEvents();
+      _engine.seekQuantiserToBars(ppq / beatsPerBar);
+    }
     _engine.doQueuedActions();
     _midiOutput.allNotesOff(0);
     _transportResyncCount.fetch_add(1);

@@ -297,3 +297,148 @@ TEST(QuantiserFreedom, FullAmountSnapsToGrid) {
   EXPECT_EQ(snapped.gridline % 4, 1u);
   EXPECT_NEAR(snapped.phase, 0.0f, 1e-5f);
 }
+
+// ---------------------------------------------------------------------------
+// Unquantised notes keep their exact time
+// ---------------------------------------------------------------------------
+
+TEST(UnquantisedTiming, DelayIsTheSameFromEveryPosition) {
+  // 30 bars/min at 44.1 kHz: a grid line is 2756.25 samples and the note delay
+  // is 5512 samples, so the delay ends just before a grid line.
+  QuantiseGrid_soft grid(0, 32, 44100, 30.0f);
+  grid.setDelay(5512);
+  const double samplesPerLine = 44100.0 * 60.0 / (30.0 * 32.0);
+
+  for (int i = 0; i < 6000; ++i) {
+    grid.tick();
+    const auto now = grid.getMarker();
+    const auto due = grid.getNoteCoordinateUnquantised();
+    EXPECT_LT(due.phase, 1.0f);
+    const double delay = (static_cast<double>(due.gridline - now.gridline) +
+                          due.phase - now.phase) *
+                         samplesPerLine;
+    EXPECT_NEAR(delay, 5512.0, 2.0) << "tick " << i;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Notes that wait across a host loop
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Ticks until the queue gives a note; -1 if it gives none.
+int ticksToNote(QuantisedEventQueue& queue, int limit) {
+  for (int i = 0; i < limit; ++i) {
+    queue.tick();
+    if (queue.getNote().nodeID != static_cast<unsigned>(-1))
+      return i;
+  }
+  return -1;
+}
+
+// 120 BPM in 4/4: 30 bars/min, notes delayed by 5512 samples.
+void setUpFreeQueue(QuantisedEventQueue& queue) {
+  queue.setNoteDelayTempo(120.0f);
+  queue.setNodeGrid(1, QuantisedEventQueue::gridType::unQuantised);
+}
+
+}  // namespace
+
+TEST(LoopQueue, WaitingNoteKeepsItsRemainingDelay) {
+  QuantisedEventQueue straight(44100, 30.0f);
+  setUpFreeQueue(straight);
+  straight.seekToBars(3.97);
+  straight.addEvent({1, 1.0});
+  const int expected = ticksToNote(straight, 20000);
+  ASSERT_GT(expected, 2000);
+
+  QuantisedEventQueue looped(44100, 30.0f);
+  setUpFreeQueue(looped);
+  looped.seekToBars(3.97);
+  looped.addEvent({1, 1.0});
+  for (int i = 0; i < 1000; ++i)
+    looped.tick();
+  looped.loopToBars(0.0);
+  EXPECT_NEAR(ticksToNote(looped, 20000) + 1000, expected, 3);
+}
+
+TEST(LoopQueue, SameBeatOnBothSidesOfTheLoopSoundsOnce) {
+  QuantisedEventQueue queue(44100, 30.0f);
+  setUpFreeQueue(queue);
+  queue.seekToBars(3.999);
+  queue.addEvent({1, 1.0});
+  for (int i = 0; i < 88; ++i)
+    queue.tick();
+  queue.loopToBars(0.0);
+  queue.addEvent({1, 1.0});  // the restarted node fires on the loop point
+
+  EXPECT_GE(ticksToNote(queue, 20000), 0);
+  EXPECT_EQ(ticksToNote(queue, 20000), -1);
+}
+
+TEST(LoopJump, OnlyTheHostLoopCounts) {
+  neurythmic::TempoInfo info;
+  info.hasPpq = true;
+  info.ppqPosition = 0.0;
+  EXPECT_FALSE(neurythmic::isLoopJump(info, 7.98, 0.03));  // not looping
+
+  info.isLooping = true;
+  EXPECT_TRUE(neurythmic::isLoopJump(info, 7.98, 0.03));  // points unknown
+
+  info.hasLoopPoints = true;
+  info.ppqLoopStart = 0.0;
+  info.ppqLoopEnd = 8.0;
+  EXPECT_TRUE(neurythmic::isLoopJump(info, 7.98, 0.03));
+  EXPECT_FALSE(neurythmic::isLoopJump(info, 5.0, 0.03));  // seek to the start
+  info.ppqPosition = 2.0;
+  EXPECT_FALSE(neurythmic::isLoopJump(info, 7.98, 0.03));  // seek elsewhere
+}
+
+TEST(LoopTransport, NotesDueAfterTheLoopPointStillSound) {
+  constexpr int blockSize = 441;      // 0.02 quarter notes at 120 BPM
+  constexpr int blocksPerPass = 400;  // two bars
+
+  // Notes of a node at four hits a bar in passes 3 to 6 of a two-bar loop.
+  auto countNotes = [&](double phaseOffset, bool looping) {
+    neurythmic::FakeTempoSource tempo;
+    auto processor = makeProcessor(tempo);
+    juce::AudioBuffer<float> buffer(2, blockSize);
+    juce::MidiBuffer first;
+    processor->processBlock(buffer, first);  // the root takes the host tempo
+    auto& controller = processor->getController();
+    const int child = controller.createChild(0);
+    controller.setNodeQuantiseGrid(child, Grid::unQuantised);
+    controller.setNodeFrequencyMultiple(child, 4.0);
+    controller.setConnectionScaleFactor(0, child, 0.0);
+    controller.setNodePhaseOffset(child, phaseOffset);
+    const int childNote = controller.getNodeMidiNote(child);
+    tempo.info.isLooping = looping;
+
+    int count = 0;
+    for (int pass = 0; pass < 6; ++pass)
+      for (int block = 0; block < blocksPerPass; ++block) {
+        tempo.info.ppqPosition = block * 0.02;
+        juce::MidiBuffer midi;
+        processor->processBlock(buffer, midi);
+        for (const auto metadata : midi)
+          if (pass >= 2 && metadata.getMessage().isNoteOn() &&
+              metadata.getMessage().getNoteNumber() == childNote)
+            ++count;
+      }
+    return count;
+  };
+
+  // The phase offset decides how close to the loop point the node fires. In this
+  // range, some notes are detected before it and due after it.
+  int looped = 0, seeked = 0;
+  for (int step = 0; step <= 10; ++step) {
+    const double phase = 0.02 * step;
+    const int withLoop = countNotes(phase, true);
+    const int withSeek = countNotes(phase, false);
+    EXPECT_GE(withLoop, withSeek) << "phase " << phase;
+    looped += withLoop;
+    seeked += withSeek;
+  }
+  EXPECT_GT(looped, seeked);
+}

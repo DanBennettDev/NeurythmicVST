@@ -293,6 +293,10 @@ public:
   /// Positions both quantiser grids from an absolute bar position (O(1)).
   void seekQuantiserToBars(double bars);
 
+  /// As seekQuantiserToBars, but notes that are still waiting keep their
+  /// remaining delay (for a host loop).
+  void loopQuantiserToBars(double bars);
+
   /// Drops any events still waiting in the quantiser queues.
   void clearQuantiserEvents();
 

@@ -782,6 +782,13 @@ void MatsuokaEngine::seekQuantiserToBars(double bars) {
   _actions.push(fn);
 }
 
+void MatsuokaEngine::loopQuantiserToBars(double bars) {
+  std::function<void()> fn = [this, bars] { _quantiser.loopToBars(bars); };
+
+  std::lock_guard<std::mutex> lock(_actions_mutex);
+  _actions.push(fn);
+}
+
 void MatsuokaEngine::clearQuantiserEvents() {
   std::function<void()> fn = [this] { _quantiser.clearEvents(); };
 

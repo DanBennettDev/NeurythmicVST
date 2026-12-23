@@ -35,6 +35,19 @@ bool isPositionJump(double previousPpq,
   return delta > expectedDelta + 0.5;
 }
 
+bool isLoopJump(const TempoInfo& info,
+                double previousPpq,
+                double blockLength) {
+  if (!info.isLooping || !info.hasPpq || info.ppqPosition >= previousPpq)
+    return false;
+  if (!info.hasLoopPoints)
+    return true;
+  const double tolerance = blockLength + 1e-3;
+  return info.ppqPosition >= info.ppqLoopStart - 1e-3 &&
+         info.ppqPosition <= info.ppqLoopStart + tolerance &&
+         previousPpq + tolerance >= info.ppqLoopEnd - 1e-3;
+}
+
 PlayheadTempoSource::PlayheadTempoSource(juce::AudioPlayHead* playhead)
     : _playhead(playhead) {}
 
@@ -59,6 +72,14 @@ TempoInfo PlayheadTempoSource::read() const {
   if (const auto ppq = pos->getPpqPosition(); ppq.hasValue()) {
     info.hasPpq = true;
     info.ppqPosition = *ppq;
+  }
+
+  info.isLooping = pos->getIsLooping();
+  if (const auto loop = pos->getLoopPoints();
+      loop.hasValue() && loop->ppqEnd > loop->ppqStart) {
+    info.hasLoopPoints = true;
+    info.ppqLoopStart = loop->ppqStart;
+    info.ppqLoopEnd = loop->ppqEnd;
   }
 
   if (const auto sig = pos->getTimeSignature(); sig.hasValue()) {

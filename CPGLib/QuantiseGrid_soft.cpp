@@ -162,6 +162,11 @@ QuantiseGrid_soft::getNoteCoordinateUnquantised() {
   // project forward by min delay - all notes are delayed this much
   uint64_t rawGrid = _gridMarker + _delayGrid;
   float rawPhase = _phase + _delayPhase;
+  // Carry into the next grid line, or the note waits until that line starts.
+  if (rawPhase >= 1.0f) {
+    rawPhase -= 1.0f;
+    rawGrid += 1;
+  }
   return noteCoordinate(rawGrid, rawPhase);
 }
 
