@@ -246,6 +246,8 @@ void NetworkController::rebuild(const juce::ValueTree& newRoot) {
     rootFreq = _canonicalRootFreq > 0.0 ? _canonicalRootFreq : 2.0;
   _canonicalRootFreq = rootFreq;
   _engine.setNodeFrequency(0, rootFreq, false);
+  // Engine setters are queued: run them so that the root is read back correctly.
+  _engine.doQueuedActions();
 
   // Version-1 presets stored absolute child Hz; version 2 stores multiples.
   const int loadedVersion =
@@ -286,6 +288,9 @@ void NetworkController::rebuild(const juce::ValueTree& newRoot) {
         _engine.addChild(parent, id);
         _engine.setNodeFrequency(id, freq, false);
         _engine.setConnection(parent, id, weight);
+        if (pc.isValid())
+          _engine.setConnectionPhaseOffset(
+              parent, id, static_cast<double>(pc.getProperty(Props::phase)));
         added.push_back(id);
         it = pending.erase(it);
         progress = true;
@@ -315,8 +320,12 @@ void NetworkController::rebuild(const juce::ValueTree& newRoot) {
   // Restore per-node parameters.
   forEachNode(newRoot, [&](juce::ValueTree n) {
     int id = static_cast<int>(n.getProperty(Props::id));
-    _engine.setNodePhaseOffset(
-        id, static_cast<double>(n.getProperty(Props::phaseOffset)));
+    // An offset of 0 becomes a 2-sample delay in the engine, which reads the
+    // still empty delay line and gives a false first hit. Leave it unset.
+    const double phaseOffset =
+        static_cast<double>(n.getProperty(Props::phaseOffset));
+    if (phaseOffset > 0.0)
+      _engine.setNodePhaseOffset(id, phaseOffset);
     _engine.setNodeSelfNoise(id,
                              static_cast<double>(n.getProperty(Props::noise)));
     _engine.setNodeSynchMode(
