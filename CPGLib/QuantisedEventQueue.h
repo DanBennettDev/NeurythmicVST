@@ -78,6 +78,11 @@ public:
   /// Positions both grids from an absolute musical position in bars. O(1).
   void seekToBars(double bars);
 
+  /// As seekToBars, but events that are still waiting keep their remaining
+  /// delay. Used when the host loops: a note detected just before the loop
+  /// point is due just after it.
+  void loopToBars(double bars);
+
   /// Drops any events still waiting in either grid queue.
   void clearEvents();
 
@@ -102,9 +107,15 @@ private:
     outputEvent event;
     noteCoordinate queueMarker;
     bool active;
+    bool carried;  // waited across a loop point
     queuedEvent* next;
 
-    queuedEvent() : event(), queueMarker(0, 0), active{false}, next{nullptr} {}
+    queuedEvent()
+        : event(),
+          queueMarker(0, 0),
+          active{false},
+          carried{false},
+          next{nullptr} {}
   };
 
   struct nodeDetails {
@@ -192,6 +203,48 @@ private:
       return ret;
     }
 
+    /// Moves every waiting event by the distance the grid was moved.
+    void shift(noteCoordinate from, noteCoordinate to) {
+      for (auto* e = _queueStart; e != nullptr; e = e->next) {
+        uint64_t line = 0;
+        float phase = e->queueMarker.phase - from.phase + to.phase;
+        if (e->queueMarker.gridline > from.gridline)
+          line = e->queueMarker.gridline - from.gridline;
+        line += to.gridline;
+        while (phase >= 1.0f) {
+          phase -= 1.0f;
+          ++line;
+        }
+        while (phase < 0.0f && line > 0) {
+          phase += 1.0f;
+          --line;
+        }
+        e->queueMarker = noteCoordinate(line, phase < 0.0f ? 0.0f : phase);
+        e->carried = true;
+      }
+    }
+
+    /// Drops a carried event of this node that is due within `lines` grid lines
+    /// of `marker`. A loop restarts the nodes, so a node that fired just before
+    /// the loop point can fire again just after it.
+    void dropCarried(unsigned nodeID, noteCoordinate marker, double lines) {
+      queuedEvent* previous = nullptr;
+      for (auto* e = _queueStart; e != nullptr; previous = e, e = e->next) {
+        const double distance =
+            (static_cast<double>(marker.gridline) -
+             static_cast<double>(e->queueMarker.gridline)) +
+            (marker.phase - e->queueMarker.phase);
+        if (!e->carried || e->event.nodeID != nodeID || distance > lines ||
+            distance < -lines)
+          continue;
+        (previous == nullptr ? _queueStart : previous->next) = e->next;
+        if (_queueEnd == e)
+          _queueEnd = previous;
+        e->active = false;
+        return;
+      }
+    }
+
     void clear() {
       for (auto& event : _pool)
         event.active = false;
@@ -202,6 +255,8 @@ private:
   };
 
   void setNoteDelays();
+  /// Grid lines that pass in `seconds` at the current grid tempo.
+  double linesIn(double seconds, unsigned divisions) const;
   unsigned _delayNotes;
   float _tempo;
   float _noteDelayTempo;

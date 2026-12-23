@@ -1,5 +1,9 @@
 #include "QuantisedEventQueue.h"
 
+// Two notes of one node closer than this (in seconds), one on each side of a
+// loop point, are the same beat.
+static constexpr double MIN_LOOP_NOTE_GAP = 0.02;
+
 QuantisedEventQueue::QuantisedEventQueue(unsigned sampleRate, float tempo)
     : _grid24(0, 24, sampleRate, tempo),
       _grid32(0, 32, sampleRate, tempo),
@@ -41,12 +45,16 @@ void QuantisedEventQueue::addEvent(outputEvent e) {
       case gridType::_32nd: {
         _grid32.setQuantiseAmount(nodes[e.nodeID].amount * _quantiseAmount);
         qe.queueMarker = _grid32.getNoteCoordinate(mult, off);
+        _eventQueue32.dropCarried(e.nodeID, qe.queueMarker,
+                                  linesIn(MIN_LOOP_NOTE_GAP, 32));
         _eventQueue32.add(qe);
         return;
       }
       case gridType::_24th: {
         _grid24.setQuantiseAmount(nodes[e.nodeID].amount * _quantiseAmount);
         qe.queueMarker = _grid24.getNoteCoordinate(mult, off);
+        _eventQueue24.dropCarried(e.nodeID, qe.queueMarker,
+                                  linesIn(MIN_LOOP_NOTE_GAP, 24));
         _eventQueue24.add(qe);
         return;
       }
@@ -56,6 +64,8 @@ void QuantisedEventQueue::addEvent(outputEvent e) {
     queuedEvent qe;
     qe.event = e;
     qe.queueMarker = _grid32.getNoteCoordinateUnquantised();
+    _eventQueue32.dropCarried(e.nodeID, qe.queueMarker,
+                              linesIn(MIN_LOOP_NOTE_GAP, 32));
     _eventQueue32.add(qe);
   }
 }
@@ -218,6 +228,18 @@ void QuantisedEventQueue::seekToBars(double bars) {
   seed(_grid32, 32);
   _mark24 = _grid24.getMarker();
   _mark32 = _grid32.getMarker();
+}
+
+void QuantisedEventQueue::loopToBars(double bars) {
+  const auto from24 = _grid24.getMarker();
+  const auto from32 = _grid32.getMarker();
+  seekToBars(bars);
+  _eventQueue24.shift(from24, _mark24);
+  _eventQueue32.shift(from32, _mark32);
+}
+
+double QuantisedEventQueue::linesIn(double seconds, unsigned divisions) const {
+  return seconds * static_cast<double>(_tempo) / 60.0 * divisions;
 }
 
 void QuantisedEventQueue::clearEvents() {

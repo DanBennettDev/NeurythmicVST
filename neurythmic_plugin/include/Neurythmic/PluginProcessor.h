@@ -110,6 +110,7 @@ private:
   bool _wasPlaying = false;
   bool _hasLastPpq = false;
   double _lastPpq = 0.0;
+  double _lastBlockLength = 0.0;  // quarter notes
   std::atomic<int> _hostTimeSigNumerator{4};
   std::atomic<int> _hostTimeSigDenominator{4};
 
