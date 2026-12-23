@@ -392,6 +392,12 @@ private:
 
   void updateFreqCompensationState();
   void doFreqCompensationCalcs();
-  void synchroniseChildren(std::vector<unsigned> childIDs);
+  void synchroniseChildren(std::vector<unsigned> childIDs,
+                           bool once = true,
+                           bool locked = true);
+  // children whose single synchronisation has happened; reset() re-arms them
+  bool _syncedOnce[MAX_NODES] = {};
+  uint64_t _stepsSinceReset = 0;
+  bool _awaitingRootPeak = false;
   void updateQuantiserTempo();
 };

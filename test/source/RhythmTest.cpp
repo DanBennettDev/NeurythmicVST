@@ -272,6 +272,80 @@ TEST(TransportDeterminism, ResetWhileStoppedResyncsOnPlay) {
 }
 
 // ---------------------------------------------------------------------------
+// "Sync once" nodes restart with the network
+// ---------------------------------------------------------------------------
+
+TEST(SyncOnce, RestartsAfterOneBarAndAgainAfterAReset) {
+  MatsuokaEngine engine(44100);
+  engine.setNodeFrequency(0, 1.0, false);
+  engine.addChild(0, 1);
+  engine.setConnection(0, 1, 0.0);
+  engine.setNodeFrequency(1, 1.37, false);
+  engine.setNodeSynchMode(1, MatsuNode::synchMode::synchOnce);
+  engine.doQueuedActions();
+
+  for (int pass = 0; pass < 2; ++pass) {
+    engine.reset();
+    engine.doQueuedActions();
+    EXPECT_EQ(engine.getNodeSynchMode(1), MatsuNode::synchMode::synchOnce);
+
+    for (int i = 0; i < 44100 / 2; ++i)
+      engine.step();
+    EXPECT_EQ(engine.getNodeSynchMode(1), MatsuNode::synchMode::synchOnce)
+        << "too early, pass " << pass;
+
+    for (int i = 0; i < 44100 * 2; ++i)
+      engine.step();
+    EXPECT_EQ(engine.getNodeSynchMode(1), MatsuNode::synchMode::free)
+        << "pass " << pass;
+  }
+}
+
+TEST(SyncLock, EveryLockedChildFollowsTheParent) {
+  MatsuokaEngine engine(44100);
+  engine.setNodeFrequency(0, 1.0, false);
+  for (unsigned id = 1; id <= 2; ++id) {
+    engine.addChild(0, id);
+    engine.setConnection(0, id, 0.0);
+    engine.setNodeFrequency(id, 1.3, false);
+    engine.setNodeSynchMode(id, MatsuNode::synchMode::synchLock);
+  }
+  engine.doQueuedActions();
+
+  // Put the second child out of step. The next root event resets both.
+  for (int i = 0; i < 10000; ++i)
+    engine.step();
+  engine.reset(2);
+  engine.doQueuedActions();
+  for (int i = 0; i < 44100 * 3; ++i)
+    engine.step();
+  EXPECT_NEAR(engine.getNodeOutput(1), engine.getNodeOutput(2), 1e-6);
+}
+
+TEST(TransportDeterminism, RewindInTheStoppingBlockResyncsOnPlay) {
+  constexpr int blockSize = 512;
+  juce::AudioBuffer<float> buffer(2, blockSize);
+  neurythmic::FakeTempoSource tempo;
+  auto processor = makeProcessor(tempo);
+
+  juce::MidiBuffer midi;
+  for (int i = 0; i < 20; ++i) {
+    processor->processBlock(buffer, midi);
+    tempo.info.ppqPosition +=
+        (static_cast<double>(blockSize) * tempo.info.bpm / 60.0) / 44100.0;
+  }
+  const int before = processor->getTransportResyncCount();
+
+  tempo.info.isPlaying = false;
+  tempo.info.ppqPosition = 0.0;  // stop and return to the start in one step
+  processor->processBlock(buffer, midi);
+  tempo.info.isPlaying = true;
+  processor->processBlock(buffer, midi);
+
+  EXPECT_GT(processor->getTransportResyncCount(), before);
+}
+
+// ---------------------------------------------------------------------------
 // Freedom: zero quantisation amount leaves the raw coordinate untouched
 // ---------------------------------------------------------------------------
 

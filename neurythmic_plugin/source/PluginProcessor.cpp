@@ -246,8 +246,9 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
       }
     } else if (_wasPlaying) {
       // Record the position at the moment of stopping. If the host keeps
-      // advancing ppq while stopped, the start comparison re-aligns too.
-      _ppqAtStop = ppq;
+      // advancing ppq while stopped, the start comparison re-aligns too. Use the
+      // last position that played: a host may rewind in the block that stops.
+      _ppqAtStop = _hasLastPpq ? _lastPpq : ppq;
       _hasPpqAtStop = true;
     }
 
