@@ -97,6 +97,7 @@ const juce::String PluginProcessor::getProgramName(int) {
 void PluginProcessor::changeProgramName(int, const juce::String&) {}
 
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+  const EngineLock::ScopedEdit engineLock(_controller.getEngineLock());
   _engine.setSampleRate(static_cast<unsigned>(sampleRate));
   _engine.doQueuedActions();
 
@@ -207,6 +208,7 @@ void PluginProcessor::processBlock(juce::AudioBuffer<double>& buffer,
 }
 
 void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
+  const EngineLock::ScopedBlock engineLock(_controller.getEngineLock());
   _defaultTempoSource.setPlayhead(getPlayHead());
   _lastTempo = _tempoSource->read();
 
@@ -446,7 +448,10 @@ void PluginProcessor::restoreStateTree(const juce::ValueTree& state) {
                                 _apvts.getRawParameterValue("abMorph")->load());
   // The rebuild writes the loaded standalone root into the engine. Force the
   // next process block to re-apply the host-derived root while playing.
-  _lastAppliedRootFreq = -1.0f;
+  {
+    const EngineLock::ScopedEdit engineLock(_controller.getEngineLock());
+    _lastAppliedRootFreq = -1.0f;
+  }
 
   // The tree root is canonical. Mirror it into the APVTS root parameter after
   // the tree has been rebuilt, without re-entering parameterChanged.
@@ -505,7 +510,7 @@ bool PluginProcessor::isPlaying() const {
 
 // Getters exposed for the editor
 double PluginProcessor::getNodeFrequency(unsigned id) const {
-  return _engine.getNodeFrequency(id);
+  return _controller.getNodeFrequency(static_cast<int>(id));
 }
 
 double PluginProcessor::getRootFreq() const {

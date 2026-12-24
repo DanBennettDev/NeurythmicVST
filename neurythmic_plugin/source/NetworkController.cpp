@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <optional>
 #include <stdexcept>
 
 #include "../include/Neurythmic/GraphGeometry.h"
@@ -67,6 +68,7 @@ juce::Point<float> NetworkController::getNodePosition(int nodeId) const {
 double NetworkController::getNodeFrequency(int nodeId) const {
   if (!NetworkState::getNode(_network, nodeId).isValid())
     return 0.0;
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   return _engine.getNodeFrequency(static_cast<unsigned>(nodeId));
 }
 
@@ -98,6 +100,7 @@ double NetworkController::getRootFrequency() const {
 }
 
 int NetworkController::getNodeBarDivision(int nodeId) const {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   return static_cast<int>(
       _engine.getNodeQuantiser_BarDivision(static_cast<unsigned>(nodeId)));
 }
@@ -143,7 +146,7 @@ int NetworkController::createChild(int parentId) {
 
   juce::Point<float> pos = positionNewNode(parentId);
   const double multiple = _config.newNodeFreqMultiple;
-  const double rootFreq = _engine.getNodeFrequency(0);
+  const double rootFreq = getNodeFrequency(NetworkState::kRootNodeId);
   const double freq = (rootFreq > 0.0 ? rootFreq : 1.0) * multiple;
 
   // ValueTree first (canonical: the multiple of the root)
@@ -168,14 +171,16 @@ int NetworkController::createChild(int parentId) {
                    nullptr);
   }
 
-  // Engine second
-  _engine.addChild(parentId, newId);
-  _engine.setNodeFrequency(newId, freq, false);
-  _engine.setConnection(parentId, newId, weight);
-  applyNodeQuantiserToEngine(newId);
-  _engine.doQueuedActions();
-  commitEdit();
-
+  {
+    const EngineLock::ScopedEdit engineLock(_engineLock);
+    // Engine second
+    _engine.addChild(parentId, newId);
+    _engine.setNodeFrequency(newId, freq, false);
+    _engine.setConnection(parentId, newId, weight);
+    applyNodeQuantiserToEngine(newId);
+    _engine.doQueuedActions();
+    commitEdit();
+  }
   publishMixerSnapshot();
   return newId;
 }
@@ -204,10 +209,12 @@ void NetworkController::deleteNode(int nodeId) {
 
   NetworkState::removeNode(_network, nodeId);  // ValueTree first
   commitEdit();
-  _engine.deleteNode(nodeId);  // Engine second
-  resetNodeQuantiserToDefaults(nodeId);
-  _engine.doQueuedActions();
-
+  {
+    const EngineLock::ScopedEdit engineLock(_engineLock);
+    _engine.deleteNode(nodeId);  // Engine second
+    resetNodeQuantiserToDefaults(nodeId);
+    _engine.doQueuedActions();
+  }
   _soloedNodes.erase(nodeId);
   _selectedNodes.erase(nodeId);
   if (_selectedConnectionFrom == nodeId || _selectedConnectionTo == nodeId) {
@@ -230,8 +237,11 @@ void NetworkController::clear() {
   setNodeParameterDefaults(root);
   _soloedNodes.clear();
   resetMorph(false);
-  _engine.clear();
-  _engine.doQueuedActions();
+  {
+    const EngineLock::ScopedEdit engineLock(_engineLock);
+    _engine.clear();
+    _engine.doQueuedActions();
+  }
   publishMixerSnapshot();
 }
 
@@ -240,6 +250,9 @@ void NetworkController::rebuild(const juce::ValueTree& newRoot) {
   using namespace NetworkState;
 
   publishPlan(false);
+  // Held until the whole network is there, so that no half-built one plays.
+  std::optional<EngineLock::ScopedEdit> engineLock;
+  engineLock.emplace(_engineLock);
   _engine.clear();  // back to single root (defaults)
   _engine.doQueuedActions();
 
@@ -358,7 +371,10 @@ void NetworkController::rebuild(const juce::ValueTree& newRoot) {
   if (loadedRoot.isValid())
     loadedRoot.setProperty(Props::freq, rootFreq, nullptr);
   _soloedNodes.clear();
+  // Before the audio thread plays again: the slider's old plan names nodes that
+  // may be gone.
   resetMorph(true);
+  engineLock.reset();
   publishMixerSnapshot();
 }
 
@@ -376,6 +392,7 @@ double NetworkController::calcWeight(int from, int to, double scale) const {
 }
 
 void NetworkController::addConnection(int from, int to) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   juce::ValueTree target = NetworkState::getNode(_network, to);
   if (!target.isValid() || !NetworkState::getNode(_network, from).isValid())
     throw std::runtime_error("addConnection: node does not exist");
@@ -390,6 +407,7 @@ void NetworkController::addConnection(int from, int to) {
 }
 
 void NetworkController::removeConnection(int from, int to) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   juce::ValueTree target = NetworkState::getNode(_network, to);
   if (!target.isValid())
     return;
@@ -407,6 +425,7 @@ void NetworkController::removeConnection(int from, int to) {
 void NetworkController::setConnectionScaleFactor(int from,
                                                  int to,
                                                  double scale) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   juce::ValueTree target = NetworkState::getNode(_network, to);
   if (!target.isValid())
     return;
@@ -443,6 +462,7 @@ void NetworkController::toggleConnection(int from, int to) {
 }
 
 void NetworkController::updateConnectionPhase(int from, int to, double phase) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   juce::ValueTree target = NetworkState::getNode(_network, to);
   if (!target.isValid())
     return;
@@ -466,14 +486,17 @@ void NetworkController::setNodeFrequency(int nodeId,
   if (nodeId == NetworkState::kRootNodeId) {
     setRootFrequency(freq);
   } else {
-    const double rootFreq = _engine.getNodeFrequency(0);
+    const double rootFreq = getNodeFrequency(NetworkState::kRootNodeId);
     node.setProperty(NetworkState::Props::freq,
                      rootFreq > 0.0 ? freq / rootFreq : freq, nullptr);
   }
 
-  _engine.setNodeFrequency(static_cast<unsigned>(nodeId), freq, inherit);
-  _engine.doQueuedActions();
-  commitEdit();
+  {
+    const EngineLock::ScopedEdit engineLock(_engineLock);
+    _engine.setNodeFrequency(static_cast<unsigned>(nodeId), freq, inherit);
+    _engine.doQueuedActions();
+    commitEdit();
+  }
   notifyNetworkChanged();
 }
 
@@ -487,15 +510,19 @@ void NetworkController::setNodeFrequencyMultiple(int nodeId, double multiple) {
 
   node.setProperty(NetworkState::Props::freq, multiple, nullptr);
 
-  const double rootFreq = _engine.getNodeFrequency(0);
+  const double rootFreq = getNodeFrequency(NetworkState::kRootNodeId);
   const double absolute = (rootFreq > 0.0 ? rootFreq : 1.0) * multiple;
-  _engine.setNodeFrequency(static_cast<unsigned>(nodeId), absolute, false);
-  _engine.doQueuedActions();
-  commitEdit();
+  {
+    const EngineLock::ScopedEdit engineLock(_engineLock);
+    _engine.setNodeFrequency(static_cast<unsigned>(nodeId), absolute, false);
+    _engine.doQueuedActions();
+    commitEdit();
+  }
   notifyNetworkChanged();
 }
 
 void NetworkController::setNodeSelfNoise(int nodeId, double amount) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   juce::ValueTree node = NetworkState::getNode(_network, nodeId);
   if (!node.isValid())
     return;
@@ -513,6 +540,7 @@ double NetworkController::getNodeSelfNoise(int nodeId) const {
 }
 
 void NetworkController::setNodePhaseOffset(int nodeId, double phase) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   juce::ValueTree node = NetworkState::getNode(_network, nodeId);
   if (!node.isValid())
     return;
@@ -532,6 +560,7 @@ double NetworkController::getNodePhaseOffset(int nodeId) const {
 
 void NetworkController::setNodeSynchMode(int nodeId,
                                          MatsuNode::synchMode mode) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   juce::ValueTree node = NetworkState::getNode(_network, nodeId);
   if (!node.isValid())
     return;
@@ -552,6 +581,7 @@ MatsuNode::synchMode NetworkController::getNodeSynchMode(int nodeId) const {
 
 void NetworkController::setNodeQuantiseGrid(int nodeId,
                                             MatsuokaEngine::gridType grid) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   juce::ValueTree node = NetworkState::getNode(_network, nodeId);
   if (!node.isValid())
     return;
@@ -581,6 +611,7 @@ bool NetworkController::getNodeQuantiseGridFollowHost(int nodeId) const {
 }
 
 void NetworkController::setNodeQuantiseGridFollowHost(int nodeId, bool follow) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   juce::ValueTree node = NetworkState::getNode(_network, nodeId);
   if (!node.isValid())
     return;
@@ -597,6 +628,7 @@ void NetworkController::setNodeQuantiseGridFollowHost(int nodeId, bool follow) {
 }
 
 void NetworkController::applyHostGrid(MatsuokaEngine::gridType grid) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   _lastHostGrid = grid;
   _lastHostGridValid = true;
 
@@ -622,6 +654,7 @@ void NetworkController::applyHostGrid(MatsuokaEngine::gridType grid) {
 }
 
 void NetworkController::setNodeQuantiseMultiple(int nodeId, float mult) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   juce::ValueTree node = NetworkState::getNode(_network, nodeId);
   if (!node.isValid())
     return;
@@ -639,6 +672,7 @@ float NetworkController::getNodeQuantiseMultiple(int nodeId) const {
 }
 
 void NetworkController::setNodeQuantiseOffset(int nodeId, float off) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   juce::ValueTree node = NetworkState::getNode(_network, nodeId);
   if (!node.isValid())
     return;
@@ -659,9 +693,12 @@ void NetworkController::setNodeQuantiseAmount(int nodeId, float amount) {
   if (!node.isValid())
     return;
   node.setProperty(NetworkState::Props::quantAmount, amount, nullptr);
-  _engine.setQuantiseAmount(static_cast<unsigned>(nodeId), amount);
-  _engine.doQueuedActions();
-  commitEdit();
+  {
+    const EngineLock::ScopedEdit engineLock(_engineLock);
+    _engine.setQuantiseAmount(static_cast<unsigned>(nodeId), amount);
+    _engine.doQueuedActions();
+    commitEdit();
+  }
   notifyNetworkChanged();
 }
 
@@ -924,6 +961,7 @@ void NetworkController::setNodePositionOffsets(juce::Point<float> pos) {
 }
 
 void NetworkController::moveSelectedNodes(juce::Point<float> pos) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   std::vector<int> selected;
   for (int id : getNodeIds())
     if (isNodeSelected(id))
@@ -975,6 +1013,7 @@ void NetworkController::endMoveAllNodes() {
 }
 
 void NetworkController::resetNode(int nodeId) {
+  const EngineLock::ScopedEdit engineLock(_engineLock);
   // Reset the node's oscillator state to the engine's default initial values.
   _engine.reset(static_cast<unsigned>(nodeId));
   _engine.doQueuedActions();

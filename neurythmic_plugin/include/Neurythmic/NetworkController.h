@@ -11,6 +11,7 @@
 #include <juce_core/juce_core.h>
 
 #include "ConfigManager.h"
+#include "EngineLock.h"
 #include "FlashEnvelope.h"
 #include "MatsuokaEngine.h"
 #include "MixerSnapshot.h"
@@ -171,6 +172,9 @@ public:
   // Reset a node to its engine defaults (Alt+click).
   void resetNode(int nodeId);
 
+  // Held for each audio block and for each edit of the engine.
+  EngineLock& getEngineLock() { return _engineLock; }
+
   // Focus
   void setFocus(Focus newFocus);
   const Focus& getFocus() const { return _focus; };
@@ -230,6 +234,7 @@ public:
 private:
   MatsuokaEngine& _engine;
   ConfigManager& _config;
+  EngineLock _engineLock;
   juce::ValueTree _network;
   std::vector<FlashEnvelope> _flashEnvelopes;
   Focus _focus;
