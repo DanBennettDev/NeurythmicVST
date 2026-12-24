@@ -153,6 +153,33 @@ void MatsuokaEngine::step() {
   }
 }
 
+void MatsuokaEngine::stepAhead() {
+  _cpg.step();
+  {
+    std::lock_guard<std::mutex> lock(_output_mutex);
+    detectEvents();
+  }
+  _stepCounter++;
+  _stepsSinceReset++;
+}
+
+void MatsuokaEngine::setLead(double samples) {
+  _quantiser.setLead(samples,
+                     _fireOnPeak.load() ? _cpg.getRootPeakLag() : 0.0);
+}
+
+void MatsuokaEngine::clearLead() {
+  _quantiser.clearLead();
+}
+
+void MatsuokaEngine::markNotesCarried() {
+  _quantiser.markCarried();
+}
+
+void MatsuokaEngine::dropNotesAhead() {
+  _quantiser.dropAhead();
+}
+
 void MatsuokaEngine::step(unsigned nodeID) {
   if (!_shutdown && !_paused) {
     _idle = false;
@@ -617,9 +644,22 @@ void MatsuokaEngine::_setSampleRate(unsigned sampleRate) {
 // On optimised build this is the biggest bottleneck outside
 // the RK calcs
 void MatsuokaEngine::fillOutputs() {
-  using signalState = MatsuNode::signalState;
-
   std::lock_guard<std::mutex> lock(_output_mutex);
+  detectEvents();
+
+  auto e = _quantiser.getNote();
+  while (e.nodeID != -1) {
+    _outputs.push_back(e);
+    if (_eventCallback) {
+      _eventCallback(e.nodeID, (float)e.velocity);
+    }
+    e = _quantiser.getNote();
+  }
+}
+
+// Hands the nodes that fired in this step to the quantiser.
+void MatsuokaEngine::detectEvents() {
+  using signalState = MatsuNode::signalState;
 
   const bool forcedRoot = _forceRootEvent;
   _forceRootEvent = false;
@@ -633,12 +673,8 @@ void MatsuokaEngine::fillOutputs() {
 
     if (thisNode.getIdentifier() == 0) {
       if (forcedRoot) {
-        // Emit the bar event directly: it must not inherit the quantiser's
-        // look-ahead delay. The grid is host-seeded, so no syncToBarStart.
-        outputEvent e = {0, 1.0};
-        _outputs.push_back(e);
-        if (_eventCallback)
-          _eventCallback(0, 1.0f);
+        // Waits in the quantiser like every other note.
+        _quantiser.addRootEvent({0, 1.0});
         // 'Sync once' children wait for a peak of the root (see below), so that a
         // network starts in the same way with and without a host.
         synchroniseChildren(thisNode.getChildIDs(), false);
@@ -683,15 +719,6 @@ void MatsuokaEngine::fillOutputs() {
       synchroniseChildren(thisNode.getChildIDs());
     }
     iter++;
-  }
-
-  auto e = _quantiser.getNote();
-  while (e.nodeID != -1) {
-    _outputs.push_back(e);
-    if (_eventCallback) {
-      _eventCallback(e.nodeID, (float)e.velocity);
-    }
-    e = _quantiser.getNote();
   }
 }
 

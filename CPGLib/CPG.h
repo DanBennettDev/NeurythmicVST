@@ -207,6 +207,10 @@ public:
 
   bool hasRootZeroState() const { return _hasZeroState; }
 
+  /// The part of a cycle from the captured state to the root's peak, where it
+  /// fires. Measured without inputs.
+  double getRootPeakLag() const { return _rootPeakLag; }
+
   ///////////////////////////////////////////////////////////////////////////////
 
 protected:
@@ -222,6 +226,7 @@ private:
   std::vector<float> _wavetable;
   bool _driven{false};
   bool _hasZeroState{false};
+  double _rootPeakLag{0.0};
   matsuoka_internals _zeroState;
 
   /// Removes the specified node from the CPG.

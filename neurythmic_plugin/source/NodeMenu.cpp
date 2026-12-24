@@ -151,6 +151,10 @@ NodeMenu::NodeMenu(NetworkController& controller, int nodeId)
     _constraintView.setGridMultiplier(static_cast<int>(multiples[idx]));
   });
 
+  _constraintView.onOffsetChange = [this](int offset) {
+    _controller.setNodeQuantiseOffset(_nodeId, static_cast<float>(offset));
+  };
+
   // MIDI tab
   _keyboard.setAvailableRange(48, 71);  // C3..B4 (two octaves)
   _keyboard.setScrollButtonsVisible(false);

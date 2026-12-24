@@ -34,8 +34,8 @@ std::vector<TimedEvent> collectNoteOns(neurythmic::PluginProcessor& processor,
     for (const auto metadata : midi) {
       const auto message = metadata.getMessage();
       if (message.isNoteOn())
-        events.push_back(
-            {block * blockSize + metadata.samplePosition, message.getNoteNumber()});
+        events.push_back({block * blockSize + metadata.samplePosition,
+                          message.getNoteNumber()});
     }
   }
   return events;
@@ -118,7 +118,8 @@ TEST(QuantiserTempo, DelayFollowsBeatTempoNotGridTempo) {
 
   engine.setQuantiserNoteDelayTempo(120.0f);
   engine.doQueuedActions();
-  const auto expectedDelay = static_cast<unsigned>((44100.0 * 60.0) / (120.0 * 4.0));
+  const auto expectedDelay =
+      static_cast<unsigned>((44100.0 * 60.0) / (120.0 * 4.0));
   EXPECT_EQ(engine.getQuantiserNoteDelay(), expectedDelay);
 
   engine.setQuantiserTempo(30.0f);
@@ -185,7 +186,8 @@ TEST(TransportDeterminism, RestartAfterResetReproducesEvents) {
   first->getController().createChild(0);
   *first->getAPVTS().getRawParameterValue("masterQuantAmount") = 1.0f;
   first->applyHostGrid();
-  const auto expected = collectNoteOns(*first, firstTempo, buffer, blocks, blockSize);
+  const auto expected =
+      collectNoteOns(*first, firstTempo, buffer, blocks, blockSize);
   ASSERT_FALSE(expected.empty());
 
   // Play, stop, reset the playhead to zero, then play again.
@@ -199,7 +201,8 @@ TEST(TransportDeterminism, RestartAfterResetReproducesEvents) {
   juce::MidiBuffer warmup;
   for (int i = 0; i < 40; ++i) {
     secondTempo.info.ppqPosition +=
-        (static_cast<double>(blockSize) * secondTempo.info.bpm / 60.0) / 44100.0;
+        (static_cast<double>(blockSize) * secondTempo.info.bpm / 60.0) /
+        44100.0;
     second->processBlock(buffer, warmup);
   }
 
@@ -210,7 +213,8 @@ TEST(TransportDeterminism, RestartAfterResetReproducesEvents) {
   secondTempo.info.ppqPosition = 0.0;
   secondTempo.info.isPlaying = true;
 
-  const auto actual = collectNoteOns(*second, secondTempo, buffer, blocks, blockSize);
+  const auto actual =
+      collectNoteOns(*second, secondTempo, buffer, blocks, blockSize);
 
   ASSERT_EQ(expected.size(), actual.size());
   for (size_t i = 0; i < expected.size(); ++i) {
@@ -357,7 +361,7 @@ TEST(QuantiserFreedom, ZeroAmountKeepsRawCoordinate) {
   grid.setQuantiseAmount(0.0f);
   const auto raw = grid.getNoteCoordinateUnquantised();
   const auto free = grid.getNoteCoordinate(4, 1);
-  EXPECT_EQ(free.gridline, raw.gridline);
+  EXPECT_EQ(free.gridline, raw.gridline + 1);  // the offset delays the note
   EXPECT_NEAR(free.phase, raw.phase, 1e-5f);
 }
 
@@ -473,7 +477,11 @@ TEST(LoopTransport, NotesDueAfterTheLoopPointStillSound) {
   constexpr int blockSize = 441;      // 0.02 quarter notes at 120 BPM
   constexpr int blocksPerPass = 400;  // two bars
 
-  // Notes of a node at four hits a bar in passes 3 to 6 of a two-bar loop.
+  // Notes of a node at four hits a bar in each of passes 3 to 6 of a two-bar
+  // loop, or in two bars played straight on. The root sounds at its peak, and
+  // the network goes back to the loop start that much before the playhead: the
+  // straight run counts the notes up to there.
+  constexpr double rootLag = 0.0535;  // bars
   auto countNotes = [&](double phaseOffset, bool looping) {
     neurythmic::FakeTempoSource tempo;
     auto processor = makeProcessor(tempo);
@@ -487,32 +495,44 @@ TEST(LoopTransport, NotesDueAfterTheLoopPointStillSound) {
     controller.setConnectionScaleFactor(0, child, 0.0);
     controller.setNodePhaseOffset(child, phaseOffset);
     const int childNote = controller.getNodeMidiNote(child);
-    tempo.info.isLooping = looping;
+    tempo.info.isLooping = tempo.info.hasLoopPoints = looping;
+    tempo.info.ppqLoopEnd = blocksPerPass * 0.02;
+    // Two bars elsewhere, then a jump: a node's phase offset is a delay line
+    // that still holds what came before a restart, as it does in a loop.
+    for (int block = 0; block < blocksPerPass; ++block) {
+      tempo.info.ppqPosition = 400.0 + block * 0.02;
+      juce::MidiBuffer midi;
+      processor->processBlock(buffer, midi);
+    }
 
-    int count = 0;
-    for (int pass = 0; pass < 6; ++pass)
+    std::vector<int> counts;
+    for (int pass = 0; pass < (looping ? 6 : 1); ++pass) {
+      int count = 0;
       for (int block = 0; block < blocksPerPass; ++block) {
         tempo.info.ppqPosition = block * 0.02;
         juce::MidiBuffer midi;
         processor->processBlock(buffer, midi);
-        for (const auto metadata : midi)
-          if (pass >= 2 && metadata.getMessage().isNoteOn() &&
-              metadata.getMessage().getNoteNumber() == childNote)
+        for (const auto metadata : midi) {
+          const double bars =
+              (block * blockSize + metadata.samplePosition) / 88200.0;
+          if (metadata.getMessage().isNoteOn() &&
+              metadata.getMessage().getNoteNumber() == childNote &&
+              (looping || bars < 2.0 - rootLag))
             ++count;
+        }
       }
-    return count;
+      if (pass >= 2 || !looping)
+        counts.push_back(count);
+    }
+    return counts;
   };
 
-  // The phase offset decides how close to the loop point the node fires. In this
-  // range, some notes are detected before it and due after it.
-  int looped = 0, seeked = 0;
+  // The phase offset decides how close to the loop point the node fires. No
+  // note is lost or doubled there.
   for (int step = 0; step <= 10; ++step) {
     const double phase = 0.02 * step;
-    const int withLoop = countNotes(phase, true);
-    const int withSeek = countNotes(phase, false);
-    EXPECT_GE(withLoop, withSeek) << "phase " << phase;
-    looped += withLoop;
-    seeked += withSeek;
+    const int straight = countNotes(phase, false)[0];
+    for (int count : countNotes(phase, true))
+      EXPECT_EQ(count, straight) << "phase " << phase;
   }
-  EXPECT_GT(looped, seeked);
 }

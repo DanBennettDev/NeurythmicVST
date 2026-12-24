@@ -48,6 +48,16 @@ public:
   /// calculate indicated node,
   void step(unsigned nodeID);
 
+  /// Runs the network one step without moving the quantiser's grid: the network
+  /// gets one sample further ahead of its output. Like the four calls below,
+  /// for the thread that steps the engine.
+  void stepAhead();
+  /// How far the network is ahead of its output, see QuantisedEventQueue.
+  void setLead(double samples);
+  void clearLead();
+  void markNotesCarried();
+  void dropNotesAhead();
+
   /// no syncing, no quantiser, no freq Compensation Calcs etc.,
   void stepBareBones();
 
@@ -391,6 +401,7 @@ private:
   bool _suppressNaturalRootEvents = false;
 
   void fillOutputs();  // called at end of step
+  void detectEvents();
 
   void _setSampleRate(unsigned sampleRate);
 

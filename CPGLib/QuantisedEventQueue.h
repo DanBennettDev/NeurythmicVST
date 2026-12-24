@@ -44,6 +44,25 @@ public:
   /// add an event to the system
   void addEvent(outputEvent e);
 
+  /// Adds the root's note for the bar line. The root is never quantised; when it
+  /// sounds, it starts the bar of the grid.
+  void addRootEvent(outputEvent e);
+
+  /// Runs the nodes ahead of the grid, for a host: a note then sounds on time
+  /// although the quantiser needs to see it early. `samples` is how far ahead
+  /// they are now; it replaces the note delay. Root events are added at the bar
+  /// line, but the root fires `rootLag` cycles later, at its peak. The other
+  /// nodes' notes come that much earlier, so that they keep their place
+  /// relative to the root's note. The host positions the grid, not the root.
+  void setLead(double samples, double rootLag);
+  /// Back to the note delay.
+  void clearLead();
+
+  /// Marks the waiting notes as from before a loop point (see loopToBars).
+  void markCarried();
+  /// Drops waiting notes that would have sounded after now without quantising.
+  void dropAhead();
+
   /// set the sample rate of the system
   void setSampleRate(unsigned sampleRate);
 
@@ -70,9 +89,10 @@ public:
 
   unsigned getNoteDelay() const;
 
-  /// Sets the tempo used to derive the fixed look-ahead delay. This is the
-  /// beat tempo (BPM), intentionally independent of the grid tempo, which may
-  /// be expressed in bars per minute.
+  /// Sets the tempo used to derive the fixed look-ahead delay, a quarter of a
+  /// beat of this tempo. Pass bars per minute, as for the grid: a note can only
+  /// go to the closest line if the delay is at least half the largest division
+  /// (8 lines), and a quarter of a bar is enough on both grids.
   void setNoteDelayTempo(float bpm);
 
   /// Positions both grids from an absolute musical position in bars. O(1).
@@ -106,6 +126,7 @@ private:
   struct queuedEvent {
     outputEvent event;
     noteCoordinate queueMarker;
+    noteCoordinate freeMarker;  // where it would sound without quantising
     bool active;
     bool carried;  // waited across a loop point
     queuedEvent* next;
@@ -113,6 +134,7 @@ private:
     queuedEvent()
         : event(),
           queueMarker(0, 0),
+          freeMarker(0, 0),
           active{false},
           carried{false},
           next{nullptr} {}
@@ -245,6 +267,25 @@ private:
       }
     }
 
+    void markCarried() {
+      for (auto* e = _queueStart; e != nullptr; e = e->next)
+        e->carried = true;
+    }
+
+    void dropAhead(noteCoordinate now) {
+      queuedEvent* previous = nullptr;
+      for (auto* e = _queueStart; e != nullptr; e = e->next) {
+        if (e->freeMarker < now) {
+          previous = e;
+          continue;
+        }
+        (previous == nullptr ? _queueStart : previous->next) = e->next;
+        if (_queueEnd == e)
+          _queueEnd = previous;
+        e->active = false;
+      }
+    }
+
     void clear() {
       for (auto& event : _pool)
         event.active = false;
@@ -258,6 +299,10 @@ private:
   /// Grid lines that pass in `seconds` at the current grid tempo.
   double linesIn(double seconds, unsigned divisions) const;
   unsigned _delayNotes;
+  bool _hasLead = false;
+  double _lead = 0.0;     // samples
+  double _rootLag = 0.0;  // root cycles (bars)
+  double _rootLagSamples() const;
   float _tempo;
   float _noteDelayTempo;
   float _quantiseAmount;

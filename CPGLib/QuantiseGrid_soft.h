@@ -47,7 +47,7 @@ public:
 
   void setSampleRate(unsigned sampleRate);
 
-  void setDelay(unsigned samples);
+  void setDelay(double samples);
 
   float getTempo() const;
 
@@ -55,31 +55,30 @@ public:
 
   bool getIsNoteDue(noteCoordinate noteMarker);
 
+  /// Where a note that is detected now should sound. It is delayed by the note
+  /// delay and by `offset` lines, then moved towards the closest allowed line:
+  /// every `gridMultiple` lines, shifted by `offset`. The share of the distance
+  /// it moves is the quantise amount. A place that has passed means at once.
   noteCoordinate getNoteCoordinate(unsigned gridMultiple, unsigned offset);
-  noteCoordinate getNoteCoordinateUnquantised();
+  /// As above, but only delayed. `extraSamples` adds to the note delay.
+  noteCoordinate getNoteCoordinateUnquantised(double extraSamples = 0.0);
 
   float getQuantiseAmount();
   void setQuantiseAmount(float amount);
-  uint64_t getPrevValidGridline(uint64_t position,
-                                unsigned mult,
-                                unsigned offset);
 
 private:
+  static noteCoordinate _toCoordinate(double lines);
   void _setPhaseDelta();
   void _incrementDivision();
 
   unsigned _id;
-  float _phase;
+  double _phase;
   unsigned _sampleRate;
   unsigned _divisions;
   float _tempo;
-  float _phaseDelta;
+  double _phaseDelta;
   uint64_t _gridMarker;
   uint64_t _nextBar;
   float _quantiseAmount;
-  float _quantiseAmount_display;
-
-  // should be 1/4 bar I think
-  int _delayGrid;
-  float _delayPhase;
+  double _delaySamples;
 };

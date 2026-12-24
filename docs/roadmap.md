@@ -137,7 +137,7 @@ Expose via `juce::AudioProcessorValueTreeState`:
 | Parameter ID | Type | Range | Default | Description |
 |-------------|------|-------|---------|-------------|
 | `rootFreq` | float | 0.1–20.0 Hz | 2.0 | Root node frequency (master internal tempo) |
-| `masterQuantAmount` | float | 0.0–1.0 | 0.7 | Global quantise strength |
+| `masterQuantAmount` | float | 0.0–1.0 | 1.0 | Global quantise strength |
 | `masterVolume` | float | 0.0–1.0 | 0.8 | Master MIDI velocity scalar |
 | `velocityMode` | bool | — | amplitude | Constant vs amplitude-scaled velocity |
 | `routingMode` | choice | — | drum-machine | Drum machine (single channel) vs per-node channel |
@@ -786,7 +786,8 @@ quantiser its own tempo: `barsPerMin = bpm / beatsPerBar`.
 - **Latency guard:** `QuantisedEventQueue::setNoteDelays()` must keep deriving
   the look-ahead from the **beat** tempo (BPM), not the grid tempo. Otherwise
   the existing ~0.125 s look-ahead would become a quarter bar (~0.5 s at
-  120 BPM 4/4).
+  120 BPM 4/4). *Superseded: the look-ahead is a quarter bar, and the network
+  runs that much ahead of the host; see `legacy_vs_current.md`, section 4.*
 
 ### 9.3 B3a — PPQ alignment on start/seek, resume on a pure pause
 
@@ -860,7 +861,7 @@ work.
   partial resets would change the coupled network dynamics and break
   determinism.
 - Existing look-ahead latency is preserved by keeping `setNoteDelays()` on the
-  beat tempo.
+  beat tempo. *Superseded, see 9.2.*
 
 ### 9.7 Testing
 

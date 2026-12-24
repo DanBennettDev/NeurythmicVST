@@ -18,6 +18,7 @@ inline const juce::Colour inputAreaBackground{0xff434a50};
 inline const juce::Colour hoverBackground{0xff434a50};
 inline const juce::Colour downBackground{0xff2c3137};
 inline const juce::Colour matrixHoverButton{0xff60b9ed};
+inline const juce::Colour offsetOverlay{0x66f0a030};
 inline const juce::Colour matrixSelectedButton{0xff2c3137};
 inline const juce::Colour warningBackground{0xff943137};
 inline const juce::Colour blueBackground{0xff213e6f};

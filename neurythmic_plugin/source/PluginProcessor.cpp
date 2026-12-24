@@ -4,8 +4,18 @@
 #include "../include/Neurythmic/NetworkState.h"
 
 #include <cmath>
+#include <limits>
 
 namespace neurythmic {
+
+// How far the network runs ahead of the host, in bars. It must cover half the
+// largest division of the grid (a sixth of a bar) and the root's rise to its
+// peak (about a twentieth).
+static constexpr double kLeadBars = 0.25;
+// Steps the network may take per sample to get that far ahead while playing.
+static constexpr int kCatchUpSpeed = 4;
+// Keeps grid positions positive during a count-in.
+static constexpr double kGridOffsetBars = 16.0;
 
 // Constructor
 PluginProcessor::PluginProcessor()
@@ -143,7 +153,7 @@ PluginProcessor::createParameterLayout() {
   layout.add(std::make_unique<juce::AudioParameterFloat>(
       "masterVolume", "Master Volume", 0.0f, 1.0f, 0.8f));
   layout.add(std::make_unique<juce::AudioParameterFloat>(
-      "masterQuantAmount", "Quantise Amount", 0.0f, 1.0f, 0.7f));
+      "masterQuantAmount", "Quantise Amount", 0.0f, 1.0f, 1.0f));
   layout.add(std::make_unique<juce::AudioParameterBool>("fireOnPeak",
                                                         "Fire on Peak", true));
   layout.add(std::make_unique<juce::AudioParameterBool>(
@@ -225,6 +235,7 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
   const double beatsPerBar = beatsPerBarForSignature(
       _lastTempo.timeSigNumerator, _lastTempo.timeSigDenominator);
   const double ppq = _lastTempo.ppqPosition;
+  const double hostBars = ppq / beatsPerBar;
   bool resync = false;
   bool looped = false;
 
@@ -252,9 +263,18 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
         // First start, or resume after a stop. A pure pause (same ppq, within
         // one block of normal advance) continues; a reset/seek while stopped
         // must re-align.
-        if (!_hasPpqAtStop || std::abs(ppq - _ppqAtStop) > expectedDelta + 1e-3)
+        const double restingPpq = _primed ? _primedPpq : _ppqAtStop;
+        if ((!_primed && !_hasPpqAtStop) || _networkReplaced ||
+            std::abs(ppq - restingPpq) > expectedDelta + 1e-3)
           resync = true;
+        _primed = false;
       }
+      _networkReplaced = false;
+      // The network went back for a loop that the host did not take.
+      if (_clock.wrapped && !resync &&
+          hostBars * beatsPerBar >
+              _clock.loopEnd * beatsPerBar + expectedDelta + 1e-3)
+        resync = true;
     } else if (_wasPlaying) {
       // Record the position at the moment of stopping. If the host keeps
       // advancing ppq while stopped, the start comparison re-aligns too. Use
@@ -270,18 +290,22 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
   }
   _wasPlaying = _lastTempo.isPlaying;
 
+  const double reportedRate = getSampleRate();
+  const double rate = reportedRate > 0.0
+                          ? reportedRate
+                          : static_cast<double>(_engine.getSampleRate());
+  _clock.samplesPerBar =
+      _lastTempo.bpm > 0.0 ? beatsPerBar * 60.0 / _lastTempo.bpm * rate : 0.0;
+
   if (resync) {
-    _engine.reset();
-    // Notes sound a quarter of a beat after they are detected. Round a loop,
-    // the waiting notes belong at the start of the next pass; after any other
-    // jump they are stale.
-    if (looped) {
-      _engine.loopQuantiserToBars(ppq / beatsPerBar);
+    if (looped && _clock.wrapped) {
+      // The network is already in the next pass.
+      _engine.loopQuantiserToBars(hostBars + kGridOffsetBars);
+      _engine.doQueuedActions();
+      _clock.wrapped = false;
     } else {
-      _engine.clearQuantiserEvents();
-      _engine.seekQuantiserToBars(ppq / beatsPerBar);
+      restartNetworkAt(hostBars, looped);
     }
-    _engine.doQueuedActions();
     _midiOutput.allNotesOff(0);
     _transportResyncCount.fetch_add(1);
   }
@@ -307,8 +331,12 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
   _lastTimeSigNumerator = _lastTempo.timeSigNumerator;
   _lastTimeSigDenominator = _lastTempo.timeSigDenominator;
   if (meterChanged && run && _lastTempo.hasPpq) {
-    _engine.seekQuantiserToBars(ppq / beatsPerBar);
+    // Notes that wait keep their remaining delay.
+    _engine.loopQuantiserToBars(hostBars + kGridOffsetBars);
     _engine.doQueuedActions();
+    _clock.wrapped = false;
+    placeClock(hostBars);
+    _clock.nextSync = std::ceil(_clock.network - 1e-6);
   }
 
   // Mirror the message-thread mixer snapshot into the audio-thread MidiOutput.
@@ -330,29 +358,13 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
           ? RoutingMode::PerChannel
           : RoutingMode::DrumMachine);
 
-  const bool hostSynced = run && _lastTempo.hasPpq;
-  int barBoundarySample = -1;
+  const bool hostSynced =
+      run && _lastTempo.hasPpq && _clock.samplesPerBar > 0.0;
 
   if (run) {
-    const float quantAmount =
-        _apvts.getRawParameterValue("masterQuantAmount")->load();
+    applyNetworkSettings(effectiveRoot);
 
-    const bool rootChanged =
-        std::abs(effectiveRoot - _lastAppliedRootFreq) > 1e-6;
-    if (rootChanged) {
-      // C: the root is the bar. Inherit scales every child, preserving the
-      // canonical multiples stored in the tree.
-      _engine.setNodeFrequency(0, effectiveRoot, true);
-      _lastAppliedRootFreq = effectiveRoot;
-    }
-
-    // The A/B slider is applied here, not on the message thread, so that its
-    // automation is on time and also right when the host renders offline.
-    _engine.doQueuedActions();
-    _controller.applyMorphToEngine(
-        _apvts.getRawParameterValue("abMorph")->load(), rootChanged);
-
-    const float delayBpm = static_cast<float>(effectiveBpm);
+    const float delayBpm = static_cast<float>(effectiveRoot * 60.0);
     if (std::abs(delayBpm - _lastQuantiserDelayBpm) > 1e-4f) {
       _engine.setQuantiserNoteDelayTempo(delayBpm);
       _lastQuantiserDelayBpm = delayBpm;
@@ -363,43 +375,151 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
       _rootZeroStateCaptured = true;
     }
 
-    if (hostSynced && effectiveBpm > 0.0) {
-      const double reportedSampleRate = getSampleRate();
-      const double sampleRate =
-          reportedSampleRate > 0.0
-              ? reportedSampleRate
-              : static_cast<double>(_engine.getSampleRate());
-      const double barPhase = ppq / beatsPerBar - std::floor(ppq / beatsPerBar);
-      const double samplesPerBar =
-          (beatsPerBar * 60.0 / effectiveBpm) * sampleRate;
-
-      double toBar = (1.0 - barPhase) * samplesPerBar;
-      if (barPhase < 1e-9)
-        toBar = 0.0;
-      if (toBar < static_cast<double>(numSamples)) {
-        barBoundarySample = static_cast<int>(std::llround(toBar));
-        if (barBoundarySample >= numSamples)
-          barBoundarySample = -1;
-      }
-    }
-
     _engine.setSuppressNaturalRootEvents(hostSynced);
-
-    _engine.setQuantiseAmount(quantAmount);
     _engine.doQueuedActions();
 
+    if (hostSynced) {
+      // The host's position is exact; adding up tempo changes is not.
+      _engine.seekQuantiserToBars(hostBars + kGridOffsetBars);
+      _engine.doQueuedActions();
+
+      const double loopStart = _lastTempo.ppqLoopStart / beatsPerBar;
+      const double loopEnd = _lastTempo.ppqLoopEnd / beatsPerBar;
+      if (!_clock.wrapped) {
+        _clock.canWrap = _lastTempo.isLooping && _lastTempo.hasLoopPoints &&
+                         loopEnd - loopStart > 1.5 * kLeadBars &&
+                         hostBars >= loopStart - 1e-6 && hostBars < loopEnd;
+        _clock.loopStart = loopStart;
+        _clock.loopEnd = loopEnd;
+      }
+      placeClock(hostBars);
+      _engine.setLead(_clock.lead);
+      if (isNonRealtime())
+        runAhead(std::numeric_limits<int>::max());
+    } else {
+      _engine.clearLead();
+    }
+
     for (int sample = 0; sample < numSamples; ++sample) {
-      if (sample == barBoundarySample)
-        _engine.syncRootToBarNow();
       _currentSample = sample;
+      if (hostSynced) {
+        runAhead(kCatchUpSpeed - 1);
+        beforeNetworkStep();
+        _clock.network += 1.0 / _clock.samplesPerBar;
+      }
       _engine.step();
     }
     _midiOutput.flush(midiMessages);
   } else {
-    _engine.setSuppressNaturalRootEvents(false);
     _midiOutput.allNotesOff(0);
     _midiOutput.flush(midiMessages);
+    if (_lastTempo.hasPpq && _clock.samplesPerBar > 0.0)
+      prime(hostBars, numSamples);
   }
+}
+
+// Sends the settings that automation can change to the engine.
+void PluginProcessor::applyNetworkSettings(double rootFrequency) {
+  const bool rootChanged =
+      std::abs(rootFrequency - _lastAppliedRootFreq) > 1e-6;
+  if (rootChanged) {
+    // C: the root is the bar. Inherit scales every child, preserving the
+    // canonical multiples stored in the tree.
+    _engine.setNodeFrequency(0, rootFrequency, true);
+    _lastAppliedRootFreq = static_cast<float>(rootFrequency);
+  }
+
+  // The A/B slider is applied here, not on the message thread, so that its
+  // automation also works when the host renders offline.
+  _engine.doQueuedActions();
+  _controller.applyMorphToEngine(_apvts.getRawParameterValue("abMorph")->load(),
+                                 rootChanged);
+  _engine.setQuantiseAmount(
+      _apvts.getRawParameterValue("masterQuantAmount")->load());
+  _engine.doQueuedActions();
+}
+
+// Starts the network afresh for a playhead at `bars`.
+void PluginProcessor::restartNetworkAt(double bars, bool looped) {
+  _engine.reset();
+  if (looped) {
+    // Notes from before the loop point that were moved past it belong at the
+    // start of the next pass. The network is ahead: what it found after the
+    // loop point will not be reached.
+    _engine.dropNotesAhead();
+    _engine.loopQuantiserToBars(bars + kGridOffsetBars);
+  } else {
+    _engine.clearQuantiserEvents();
+    _engine.seekQuantiserToBars(bars + kGridOffsetBars);
+  }
+  _engine.doQueuedActions();
+  _clock.lead = 0.0;
+  _clock.wrapped = false;
+  placeClock(bars);
+  _clock.nextSync = std::ceil(bars - 1e-6);
+}
+
+void PluginProcessor::placeClock(double bars) {
+  _clock.network = bars + _clock.lead / _clock.samplesPerBar -
+                   (_clock.wrapped ? _clock.loopEnd - _clock.loopStart : 0.0);
+}
+
+void PluginProcessor::beforeNetworkStep() {
+  const double halfSample = 0.5 / _clock.samplesPerBar;
+  if (_clock.canWrap && !_clock.wrapped &&
+      _clock.network >= _clock.loopEnd - halfSample) {
+    _engine.markNotesCarried();
+    _engine.reset();
+    _engine.doQueuedActions();
+    _clock.wrapped = true;
+    _clock.network -= _clock.loopEnd - _clock.loopStart;
+    _clock.nextSync = std::ceil(_clock.loopStart - 1e-6);
+  }
+  if (_clock.network >= _clock.nextSync - halfSample) {
+    _engine.syncRootToBarNow();
+    _clock.nextSync = std::floor(_clock.network + halfSample) + 1.0;
+  }
+}
+
+// Moves the network towards its full lead.
+void PluginProcessor::runAhead(int maxSteps) {
+  const double target = kLeadBars * _clock.samplesPerBar;
+  for (int i = 0; i < maxSteps && _clock.lead < target; ++i) {
+    beforeNetworkStep();
+    _clock.lead += 1.0;
+    _clock.network += 1.0 / _clock.samplesPerBar;
+    _engine.setLead(_clock.lead);
+    _engine.stepAhead();
+  }
+}
+
+// While the host is stopped, gets the network ready for a start at the
+// playhead. A host that does not call the plugin while stopped, or that starts
+// somewhere else, gets the lead in the first moments of playback instead.
+void PluginProcessor::prime(double bars, int numSamples) {
+  const double ppq = _lastTempo.ppqPosition;
+  const bool paused = _hasPpqAtStop && !_networkReplaced && !_primed &&
+                      std::abs(ppq - _ppqAtStop) <= _lastBlockLength + 1e-3;
+  if (paused)
+    return;  // carries on where it was
+
+  if (!_primed || _networkReplaced || std::abs(ppq - _primedPpq) > 1e-6 ||
+      std::abs(_clock.samplesPerBar - _primedSamplesPerBar) > 1e-6) {
+    applyNetworkSettings(static_cast<double>(getSampleRate() > 0.0
+                                                 ? getSampleRate()
+                                                 : _engine.getSampleRate()) /
+                         _clock.samplesPerBar);
+    _engine.setSuppressNaturalRootEvents(true);
+    _clock.canWrap = false;
+    restartNetworkAt(bars, false);
+    _transportResyncCount.fetch_add(1);
+    _primed = true;
+    _networkReplaced = false;
+    _primedPpq = ppq;
+    _primedSamplesPerBar = _clock.samplesPerBar;
+  }
+  _engine.setLead(_clock.lead);
+  runAhead(kCatchUpSpeed * numSamples);
 }
 
 juce::ValueTree PluginProcessor::createStateTree() {
@@ -451,6 +571,7 @@ void PluginProcessor::restoreStateTree(const juce::ValueTree& state) {
   {
     const EngineLock::ScopedEdit engineLock(_controller.getEngineLock());
     _lastAppliedRootFreq = -1.0f;
+    _networkReplaced = true;
   }
 
   // The tree root is canonical. Mirror it into the APVTS root parameter after

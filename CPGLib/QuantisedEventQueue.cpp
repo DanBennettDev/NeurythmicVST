@@ -45,6 +45,7 @@ void QuantisedEventQueue::addEvent(outputEvent e) {
       case gridType::_32nd: {
         _grid32.setQuantiseAmount(nodes[e.nodeID].amount * _quantiseAmount);
         qe.queueMarker = _grid32.getNoteCoordinate(mult, off);
+        qe.freeMarker = _grid32.getNoteCoordinateUnquantised();
         _eventQueue32.dropCarried(e.nodeID, qe.queueMarker,
                                   linesIn(MIN_LOOP_NOTE_GAP, 32));
         _eventQueue32.add(qe);
@@ -53,6 +54,7 @@ void QuantisedEventQueue::addEvent(outputEvent e) {
       case gridType::_24th: {
         _grid24.setQuantiseAmount(nodes[e.nodeID].amount * _quantiseAmount);
         qe.queueMarker = _grid24.getNoteCoordinate(mult, off);
+        qe.freeMarker = _grid24.getNoteCoordinateUnquantised();
         _eventQueue24.dropCarried(e.nodeID, qe.queueMarker,
                                   linesIn(MIN_LOOP_NOTE_GAP, 24));
         _eventQueue24.add(qe);
@@ -64,10 +66,50 @@ void QuantisedEventQueue::addEvent(outputEvent e) {
     queuedEvent qe;
     qe.event = e;
     qe.queueMarker = _grid32.getNoteCoordinateUnquantised();
+    qe.freeMarker = qe.queueMarker;
     _eventQueue32.dropCarried(e.nodeID, qe.queueMarker,
                               linesIn(MIN_LOOP_NOTE_GAP, 32));
     _eventQueue32.add(qe);
   }
+}
+
+void QuantisedEventQueue::addRootEvent(outputEvent e) {
+  queuedEvent qe;
+  qe.event = e;
+  qe.queueMarker = _grid32.getNoteCoordinateUnquantised(_rootLagSamples());
+  qe.freeMarker = qe.queueMarker;
+  _eventQueue32.dropCarried(e.nodeID, qe.queueMarker,
+                            linesIn(MIN_LOOP_NOTE_GAP, 32));
+  _eventQueue32.add(qe);
+}
+
+void QuantisedEventQueue::setLead(double samples, double rootLag) {
+  _hasLead = true;
+  _lead = samples;
+  _rootLag = rootLag;
+  setNoteDelays();
+}
+
+void QuantisedEventQueue::clearLead() {
+  if (!_hasLead)
+    return;
+  _hasLead = false;
+  _rootLag = 0.0;
+  setNoteDelays();
+}
+
+void QuantisedEventQueue::markCarried() {
+  _eventQueue24.markCarried();
+  _eventQueue32.markCarried();
+}
+
+void QuantisedEventQueue::dropAhead() {
+  _eventQueue24.dropAhead(_grid24.getMarker());
+  _eventQueue32.dropAhead(_grid32.getMarker());
+}
+
+double QuantisedEventQueue::_rootLagSamples() const {
+  return _tempo > 0.0f ? _rootLag * _sampleRate * 60.0 / _tempo : 0.0;
 }
 
 void QuantisedEventQueue::tick() {
@@ -82,7 +124,7 @@ QuantisedEventQueue::outputEvent QuantisedEventQueue::getNote() {
   };
   e = _eventQueue32.getEvent(_mark32);
   if (e != nullptr) {
-    if (e->nodeID == 0) {
+    if (e->nodeID == 0 && !_hasLead) {
       syncToBarStart();
     }
     return *e;
@@ -193,13 +235,14 @@ void QuantisedEventQueue::syncToBarStart() {
 }
 
 void QuantisedEventQueue::setNoteDelays() {
-  // All notes are delayed by a quarter of a beat; this allows free and
-  // quantised notes to be played alongside each other. The delay is derived
-  // from the beat tempo, not from the grid tempo (which may be bars/min).
+  // All notes are delayed by the same time; this allows free and quantised
+  // notes to be played alongside each other (see setNoteDelayTempo).
   const float delayTempo = _noteDelayTempo > 0.0f ? _noteDelayTempo : 120.0f;
   _delayNotes = (unsigned)((_sampleRate * 60) / (delayTempo * 4));
-  _grid24.setDelay(_delayNotes);
-  _grid32.setDelay(_delayNotes);
+  const double nodeDelay =
+      _hasLead ? _lead - _rootLagSamples() : static_cast<double>(_delayNotes);
+  _grid24.setDelay(nodeDelay);
+  _grid32.setDelay(nodeDelay);
 }
 
 unsigned QuantisedEventQueue::getNoteDelay() const {

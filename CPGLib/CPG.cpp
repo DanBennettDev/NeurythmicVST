@@ -473,6 +473,19 @@ void CPG::captureRootZeroState() {
   _zeroState.v1 = _nodes[0].getInternal(MatsuNode::matsuInternal::V1);
   _zeroState.v2 = _nodes[0].getInternal(MatsuNode::matsuInternal::V2);
   _hasZeroState = true;
+
+  MatsuNode probe = _nodes[0];
+  unsigned steps = 0;
+  double last = probe.getOutput();
+  for (; steps < _sampleRate * 8; ++steps) {
+    probe.doCalcStep(true, false);
+    const double now = probe.getOutput();
+    if (now < last)
+      break;
+    last = now;
+  }
+  const double lag = steps * probe.getFrequency(_sampleRate) / _sampleRate;
+  _rootPeakLag = lag < 0.2 ? lag : 0.0;
 }
 
 void CPG::syncRootToBar() {

@@ -7,8 +7,9 @@
 namespace neurythmic {
 
 // Horizontal strip showing the quantise grid for the constraint tab. Draws a
-// number of vertical grid lines (24 or 32), highlighting the current offset.
-// Non-interactive for now (drag-to-set-offset is a future enhancement).
+// number of vertical grid lines (24 or 32), with a dot on each line that notes
+// are pulled to. Clicking or dragging sets the offset: the node plays that many
+// lines later and the allowed lines move with it.
 class ConstraintGUI : public juce::Component {
 public:
   ConstraintGUI();
@@ -18,8 +19,13 @@ public:
   void setGridOffset(int off);
 
   void paint(juce::Graphics&) override;
+  void mouseDown(const juce::MouseEvent&) override;
+  void mouseDrag(const juce::MouseEvent&) override;
+
+  std::function<void(int)> onOffsetChange;
 
 private:
+  void setOffsetFromMouse(float x);
   int _gridlineCount = 0;
   int _multiple = 8;
   int _offset = 0;

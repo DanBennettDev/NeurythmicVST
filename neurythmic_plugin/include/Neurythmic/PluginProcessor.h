@@ -128,6 +128,33 @@ private:
   std::atomic<int> _transportResyncCount{0};
   float _lastQuantiserDelayBpm = -1.0f;
 
+  // In a host, the network runs a quarter of a bar ahead of the playhead. The
+  // quantiser can then move a note to an earlier line, and still nothing sounds
+  // late. All positions are in bars.
+  struct HostClock {
+    double samplesPerBar = 0.0;
+    double lead = 0.0;      // samples the network is ahead
+    double network = 0.0;   // where the network is
+    double nextSync = 0.0;  // the bar line that restarts the root next
+    // The network goes back to the loop start before the playhead does.
+    bool canWrap = false;
+    bool wrapped = false;
+    double loopStart = 0.0;
+    double loopEnd = 0.0;
+  };
+  HostClock _clock;
+  bool _primed = false;  // the network waits, ready, for a start at _primedPpq
+  double _primedPpq = 0.0;
+  double _primedSamplesPerBar = 0.0;
+  bool _networkReplaced = false;  // a preset was loaded
+
+  void restartNetworkAt(double bars, bool looped);
+  void placeClock(double bars);
+  void beforeNetworkStep();
+  void runAhead(int maxSteps);
+  void applyNetworkSettings(double rootFrequency);
+  void prime(double bars, int numSamples);
+
   // Phase 10: root bar model, tempo-relative child frequencies, hard bar sync.
   float _lastAppliedRootFreq = -1.0f;
   double _lastCalibratedSampleRate = 44100.0;

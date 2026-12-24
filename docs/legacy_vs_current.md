@@ -79,7 +79,7 @@ At 120 BPM in 4/4 over two bars:
 | Root events | every 0.5 s | every 2 s, at the bar |
 | 2× child | `root × 2` = **4 Hz** | `root × 2` = **1 Hz** |
 | Grid | 32 steps per **beat** (because tempo = BPM) | 32 steps per **bar** |
-| Root note timing | queued; delayed by the ~0.125 s look-ahead | forced directly at the bar; no look-ahead |
+| Root note timing | queued; delayed by the ~0.125 s look-ahead | queued; the network runs a quarter of a bar ahead of the host, so the note sounds at the bar |
 | Bar sync | `syncToBarStart()` on the root event | host PPQ seeding + forced root at the bar |
 | Meter changes | manual per-node grid choice | host meter mapped to 24/32; grid re-seeded |
 
@@ -93,16 +93,32 @@ alone mid-bar, then together again**.
 
 [PNG version](diagrams/quantisation_pipeline.png)
 
-- The grid maths are shared: `unQuantised` bypasses snapping; the 24/32 grids
-  use multiple + offset; `previous/next valid gridline` + `soft quantise amount`
-  produce the queue marker; `freedom = 1 − amount`.
-- The look-ahead is derived from the **beat** tempo:
-  `sampleRate × 60 / (beatBPM × 4)` ≈ 0.125 s at 120 BPM. This matches the
-  legacy empirical behaviour and is deliberately decoupled from the grid tempo.
-- The legacy root event goes through the queue and calls `syncToBarStart()` when
-  dequeued.
-- The current host-synced root event bypasses the queue and is emitted directly,
-  so it lands on the bar instead of one look-ahead late.
+- `unQuantised` bypasses snapping. On the 24/32 grids a note moves towards the
+  **closest** allowed line (multiple + offset) by a share `amount` of the
+  distance; `freedom = 1 − amount`. The legacy code used a cubic curve for the
+  amount and could pick a line that was not the closest. The offset moves the
+  allowed lines and delays the node by the same time, as in the 2017
+  dissertation.
+- A note can only move to an earlier line if it is known early enough: half the
+  largest division, 1/6 of a bar on the 24 grid. Every note is therefore
+  delayed by **a quarter of a bar** (0.5 s at 120 BPM in 4/4). Without a host
+  this delay is audible as latency only.
+- In a host, `PluginProcessor` runs the network a quarter of a bar **ahead** of
+  the playhead (`HostClock`), so nothing sounds late: the root's note is on the
+  bar line and fully quantised notes are on the host's grid.
+  - While the host is stopped, the network is prepared for a start at the
+    playhead (`prime`). If the host does not call the plugin while stopped, the
+    network catches up at four times the speed during the first moments of
+    playback; notes due before it has caught up sound late.
+  - With loop points from the host, the network goes back to the loop start
+    before the playhead does. Without them, or in loops shorter than 3/8 of a
+    bar, it catches up after the jump.
+  - An edit or an automation move is heard up to a quarter of a bar later.
+- The root sounds at its peak, about 1/20 of a cycle after its zero crossing.
+  The bar line resets the root at the zero crossing, so the other nodes' notes
+  come that much earlier, and a pattern is the same with and without a host.
+- A root event starts the bar of the grid (`syncToBarStart()`) without a host.
+  In a host, the host's position sets the grid.
 
 ## 5. Frequency model and presets
 

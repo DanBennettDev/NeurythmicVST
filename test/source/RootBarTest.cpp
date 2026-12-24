@@ -231,7 +231,8 @@ TEST(MeterChange, ReseedsGridAndTempo) {
   processor.processBlock(buffer, midi);
 
   EXPECT_NEAR(processor.getEngine().getQuantiserTempo(), 40.0, 0.01);
-  EXPECT_EQ(processor.getEngine().getQuantiserGridMarker(Grid::_32nd), 42u);
+  EXPECT_EQ(processor.getEngine().getQuantiserGridMarker(Grid::_32nd),
+            16u * 32u + 42u);
   EXPECT_NEAR(processor.getEngine().getQuantiserGridPhase(Grid::_32nd), 0.6667f,
               1e-3f);
 }

@@ -1,5 +1,8 @@
 #include "QuantiseGrid_soft.h"
 
+#include <algorithm>
+#include <cmath>
+
 QuantiseGrid_soft::noteCoordinate::noteCoordinate(uint64_t g, float p) {
   gridline = g;
   phase = p;
@@ -36,11 +39,10 @@ QuantiseGrid_soft::QuantiseGrid_soft(unsigned id,
   _tempo = tempo;
   _gridMarker = 0;
   _nextBar = _divisions;
-  _phase = 0.0f;
+  _phase = 0.0;
   _setPhaseDelta();
   _quantiseAmount = 1;
-  _delayGrid = 0;
-  _delayPhase = 0;
+  _delaySamples = 0;
 }
 
 QuantiseGrid_soft::noteCoordinate QuantiseGrid_soft::tick() {
@@ -50,7 +52,7 @@ QuantiseGrid_soft::noteCoordinate QuantiseGrid_soft::tick() {
     _incrementDivision();
   }
 
-  return noteCoordinate(_gridMarker, _phase);
+  return noteCoordinate(_gridMarker, static_cast<float>(_phase));
 }
 
 unsigned QuantiseGrid_soft::getID() {
@@ -58,7 +60,7 @@ unsigned QuantiseGrid_soft::getID() {
 }
 
 QuantiseGrid_soft::noteCoordinate QuantiseGrid_soft::getMarker() const {
-  return noteCoordinate(_gridMarker, _phase);
+  return noteCoordinate(_gridMarker, static_cast<float>(_phase));
 }
 
 void QuantiseGrid_soft::setPosition(uint64_t marker, float phase) {
@@ -91,7 +93,7 @@ QuantiseGrid_soft::noteCoordinate QuantiseGrid_soft::jumpToNextBar() {
   _phase = 0;
   _gridMarker = _nextBar;
   _nextBar = _gridMarker + _divisions;
-  return noteCoordinate(_gridMarker, _phase);
+  return noteCoordinate(_gridMarker, static_cast<float>(_phase));
 }
 
 void QuantiseGrid_soft::resetToBarStart() {
@@ -107,7 +109,7 @@ void QuantiseGrid_soft::resetToBarStart() {
 QuantiseGrid_soft::noteCoordinate QuantiseGrid_soft::jumpToNextDivision() {
   _phase = 0;
   _incrementDivision();
-  return noteCoordinate(_gridMarker, _phase);
+  return noteCoordinate(_gridMarker, static_cast<float>(_phase));
 }
 
 void QuantiseGrid_soft::setTempo(float tempo) {
@@ -120,10 +122,8 @@ void QuantiseGrid_soft::setSampleRate(unsigned sampleRate) {
   _setPhaseDelta();
 }
 
-void QuantiseGrid_soft::setDelay(unsigned samples) {
-  float minDelay = samples * _phaseDelta;
-  _delayGrid = (int)minDelay;
-  _delayPhase = minDelay - _delayGrid;
+void QuantiseGrid_soft::setDelay(double samples) {
+  _delaySamples = samples;
 }
 
 float QuantiseGrid_soft::getTempo() const {
@@ -146,91 +146,45 @@ bool QuantiseGrid_soft::getIsNoteDue(
 }
 
 void QuantiseGrid_soft::setQuantiseAmount(float amount) {
-  _quantiseAmount_display = amount;
-  amount = amount > 1 ? 1 : amount;
-  amount = amount < 0 ? 0 : amount;
-  amount = 1 - amount;
-  _quantiseAmount = 1 - (amount * amount * amount);
+  _quantiseAmount = std::min(1.0f, std::max(0.0f, amount));
 }
 
 float QuantiseGrid_soft::getQuantiseAmount() {
-  return _quantiseAmount_display;
+  return _quantiseAmount;
+}
+
+QuantiseGrid_soft::noteCoordinate QuantiseGrid_soft::_toCoordinate(
+    double lines) {
+  // A hair below a line is that line, not the end of the one before.
+  const double line = std::floor(std::max(0.0, lines) + 1e-6);
+  return noteCoordinate(static_cast<uint64_t>(line),
+                        static_cast<float>(std::max(0.0, lines - line)));
 }
 
 QuantiseGrid_soft::noteCoordinate
-QuantiseGrid_soft::getNoteCoordinateUnquantised() {
-  // project forward by min delay - all notes are delayed this much
-  uint64_t rawGrid = _gridMarker + _delayGrid;
-  float rawPhase = _phase + _delayPhase;
-  // Carry into the next grid line, or the note waits until that line starts.
-  if (rawPhase >= 1.0f) {
-    rawPhase -= 1.0f;
-    rawGrid += 1;
-  }
-  return noteCoordinate(rawGrid, rawPhase);
+QuantiseGrid_soft::getNoteCoordinateUnquantised(double extraSamples) {
+  return _toCoordinate(static_cast<double>(_gridMarker) + _phase +
+                       (_delaySamples + extraSamples) * _phaseDelta);
 }
 
 QuantiseGrid_soft::noteCoordinate QuantiseGrid_soft::getNoteCoordinate(
     unsigned gridMultiple,
     unsigned offset) {
-  // project forward by min delay - all notes are delayed this much
-  uint64_t rawGrid = _gridMarker + _delayGrid;
-  float rawPhase = _phase + _delayPhase;
-
-  uint64_t prevValidGridline =
-      getPrevValidGridline(rawGrid, gridMultiple, offset);
-  uint64_t nextValidGrid = prevValidGridline + gridMultiple;
-  uint64_t targetGrid;
-
-  if (prevValidGridline < _gridMarker) {
-    // if lastValidGrid is in the past, then nextValidGrid is target by default
-    targetGrid = nextValidGrid;
-  } else {
-    // find the closest gridMarker
-    if ((rawGrid - prevValidGridline) < (nextValidGrid - rawGrid)) {
-      targetGrid = prevValidGridline;
-    } else {
-      targetGrid = nextValidGrid;
-    }
-  }
-  // variable quantisation: work out how far to move towards the target
-  int gridMove = (int)(targetGrid - rawGrid);
-  float move = ((float(gridMove) - rawPhase) * _quantiseAmount);
-  uint64_t finalGrid = rawGrid + (int)move;
-  // handle numeric wraparound (should only ever happen in first bar, and once
-  // per several hours)
-  if (finalGrid > (rawGrid + _divisions * 100)) {
-    // 100 bars diffference is an arbitrary large number that shouldn't occur
-    // and should reliably indicate that we've moved backwards to before zero
-    finalGrid += ((int)(move) * 2);
-  }
-
-  float finalPhase = rawPhase + move - (int)move;
-  if (finalPhase >= 1.0) {
-    finalPhase -= 1.0;
-    finalGrid += 1;
-  }
-  return noteCoordinate(finalGrid, finalPhase);
+  const double spacing = std::max(1u, gridMultiple);
+  const double now = static_cast<double>(_gridMarker) + _phase;
+  const double free = now + _delaySamples * _phaseDelta + offset;
+  const double target =
+      std::round((free - offset) / spacing) * spacing + offset;
+  return _toCoordinate(free + _quantiseAmount * (target - free));
 }
 
 void QuantiseGrid_soft::_setPhaseDelta() {
-  _phaseDelta = (_tempo * _divisions) / (_sampleRate * 60);
+  _phaseDelta =
+      (static_cast<double>(_tempo) * _divisions) / (_sampleRate * 60.0);
 }
 
 void QuantiseGrid_soft::_incrementDivision() {
   if (_gridMarker++ == _nextBar) {
     _nextBar += (uint64_t)_divisions;
   }
-}
-
-uint64_t QuantiseGrid_soft::getPrevValidGridline(uint64_t position,
-                                                 unsigned mult,
-                                                 unsigned offset) {
-  uint64_t prevValidGridline = position + (offset % mult) - (position % mult);
-
-  if (prevValidGridline > position) {
-    prevValidGridline -= mult;
-  }
-
-  return prevValidGridline;
 }
