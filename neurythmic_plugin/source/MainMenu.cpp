@@ -37,7 +37,12 @@ MainMenu::MainMenu(NetworkController& controller,
     tab->setColour(juce::TextButton::textColourOffId, MenuTheme::labelColour);
   }
 
-  _newPreset.onClick = [this] { _controller.clear(); };
+  _newPreset.onClick = [this] {
+    _controller.clear();
+    if (auto* morph = _processor.getAPVTS().getParameter("abMorph"))
+      morph->setValueNotifyingHost(0.0f);
+    _processor.updateMorphPosition();
+  };
   _savePreset.onClick = [this] { _presets.browseForSave(); };
   _loadPreset.onClick = [this] { _presets.browseForLoad(); };
 

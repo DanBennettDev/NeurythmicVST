@@ -4,6 +4,7 @@
 
 #include "IconButton.h"
 #include "MainMenu.h"
+#include "MorphBar.h"
 #include "NetworkViewComponent.h"
 #include "PluginProcessor.h"
 #include "PresetManager.h"
@@ -24,6 +25,7 @@ private:
   NetworkViewComponent _networkView;
   PresetManager _presets;
   MainMenu _mainMenu;
+  MorphBar _morphBar;
   IconButton _showMenuButton{IconButton::Icon::Hamburger};
   juce::TooltipWindow _tooltipWindow{this, 600};
 };

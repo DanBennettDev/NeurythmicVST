@@ -172,6 +172,9 @@ PluginProcessor::createParameterLayout() {
     layout.add(std::make_unique<juce::AudioParameterFloat>(
         nodeParamId(id, "quantAmount"), label + "Quantise", 0.0f, 1.0f, 1.0f));
   }
+  // Last, so that the order of the older parameters does not change.
+  layout.add(std::make_unique<juce::AudioParameterFloat>("abMorph", "A/B", 0.0f,
+                                                         1.0f, 0.0f));
   return layout;
 }
 
@@ -238,7 +241,8 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
       if (_wasPlaying && _hasLastPpq) {
         if (isPositionJump(_lastPpq, ppq, expectedDelta)) {
           resync = true;
-          // A host may split a block at the loop point: allow for the longer one.
+          // A host may split a block at the loop point: allow for the longer
+          // one.
           looped = isLoopJump(_lastTempo, _lastPpq,
                               std::max(expectedDelta, _lastBlockLength));
         }
@@ -251,8 +255,9 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
       }
     } else if (_wasPlaying) {
       // Record the position at the moment of stopping. If the host keeps
-      // advancing ppq while stopped, the start comparison re-aligns too. Use the
-      // last position that played: a host may rewind in the block that stops.
+      // advancing ppq while stopped, the start comparison re-aligns too. Use
+      // the last position that played: a host may rewind in the block that
+      // stops.
       _ppqAtStop = _hasLastPpq ? _lastPpq : ppq;
       _hasPpqAtStop = true;
     }
@@ -330,12 +335,20 @@ void PluginProcessor::process(juce::MidiBuffer& midiMessages, int numSamples) {
     const float quantAmount =
         _apvts.getRawParameterValue("masterQuantAmount")->load();
 
-    if (std::abs(effectiveRoot - _lastAppliedRootFreq) > 1e-6) {
+    const bool rootChanged =
+        std::abs(effectiveRoot - _lastAppliedRootFreq) > 1e-6;
+    if (rootChanged) {
       // C: the root is the bar. Inherit scales every child, preserving the
       // canonical multiples stored in the tree.
       _engine.setNodeFrequency(0, effectiveRoot, true);
       _lastAppliedRootFreq = effectiveRoot;
     }
+
+    // The A/B slider is applied here, not on the message thread, so that its
+    // automation is on time and also right when the host renders offline.
+    _engine.doQueuedActions();
+    _controller.applyMorphToEngine(
+        _apvts.getRawParameterValue("abMorph")->load(), rootChanged);
 
     const float delayBpm = static_cast<float>(effectiveBpm);
     if (std::abs(delayBpm - _lastQuantiserDelayBpm) > 1e-4f) {
@@ -396,6 +409,9 @@ juce::ValueTree PluginProcessor::createStateTree() {
   state.setProperty("formatVersion", 1, nullptr);
   state.addChild(_controller.getTree().createCopy(), -1, nullptr);
   state.addChild(_apvts.copyState(), -1, nullptr);
+  // One preset holds one A/B pair. <Network> is what plays now; older versions
+  // read only that.
+  _controller.appendMorphState(state);
   return state;
 }
 
@@ -420,7 +436,14 @@ void PluginProcessor::restoreStateTree(const juce::ValueTree& state) {
     _syncingParams = false;
   }
 
+  // A preset from before the A/B slider says nothing about its position.
+  if (!parameters.getChildWithProperty("id", "abMorph").isValid())
+    if (auto* morph = _apvts.getParameter("abMorph"))
+      morph->setValueNotifyingHost(0.0f);
+
   _controller.rebuild(network);
+  _controller.restoreMorphState(state,
+                                _apvts.getRawParameterValue("abMorph")->load());
   // The rebuild writes the loaded standalone root into the engine. Force the
   // next process block to re-apply the host-derived root while playing.
   _lastAppliedRootFreq = -1.0f;
@@ -513,6 +536,10 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID,
 
   const int id = parameterID.substring(5, 7).getIntValue();
   const juce::String field = parameterID.substring(8);
+  if ((field == "freq" || field == "quantAmount") &&
+      _morphStillTicks.load() < kMorphSettleTicks &&
+      _controller.doesMorphMoveNodeParams(id))
+    return;  // the A/B slider is moving this value
 
   _syncingParams = true;
   if (field == "volume")
@@ -572,7 +599,17 @@ void PluginProcessor::serviceMessageThread() {
   // editor, keeps the backlog bounded when the window is closed and makes
   // standalone (non-host-transport) visuals work.
   applyHostGrid();
+  if (_morphStillTicks.load() < kMorphSettleTicks &&
+      _morphStillTicks.fetch_add(1) + 1 == kMorphSettleTicks)
+    syncAllNodeParams();
+  updateMorphPosition();
   _controller.updateFromEngine();
+}
+
+void PluginProcessor::updateMorphPosition() {
+  if (_controller.setMorphPosition(
+          _apvts.getRawParameterValue("abMorph")->load()))
+    _morphStillTicks.store(0);
 }
 
 void PluginProcessor::syncGlobalParams() {

@@ -68,6 +68,9 @@ public:
   // Called by the 30 Hz processor timer and exposed for headless tests.
   void serviceMessageThread();
 
+  // Brings the network tree to the A/B slider's position (message thread).
+  void updateMorphPosition();
+
   // Phase 9: number of transport resyncs (start/seek with a new ppq).
   int getTransportResyncCount() const;
 
@@ -107,6 +110,11 @@ private:
 
   // Phase 7 bridge / transport state.
   bool _syncingParams = false;
+  // Timer ticks since the A/B slider last changed the network. While it moves,
+  // the per-node parameters are not written to the host: the host would send
+  // them back late, and they would arrive as edits.
+  static constexpr int kMorphSettleTicks = 10;
+  std::atomic<int> _morphStillTicks{kMorphSettleTicks};
   bool _wasPlaying = false;
   bool _hasLastPpq = false;
   double _lastPpq = 0.0;

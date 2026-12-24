@@ -43,6 +43,8 @@ NetworkController::NetworkController(MatsuokaEngine& engine,
       NetworkState::getNode(_network, NetworkState::kRootNodeId);
   root.setProperty(NetworkState::Props::freq, _canonicalRootFreq, nullptr);
   setNodeParameterDefaults(root);
+  _appliedSynch.fill(-1);
+  resetMorph(false);
   publishMixerSnapshot();
 }
 
@@ -172,6 +174,7 @@ int NetworkController::createChild(int parentId) {
   _engine.setConnection(parentId, newId, weight);
   applyNodeQuantiserToEngine(newId);
   _engine.doQueuedActions();
+  commitEdit();
 
   publishMixerSnapshot();
   return newId;
@@ -200,7 +203,8 @@ void NetworkController::deleteNode(int nodeId) {
   });
 
   NetworkState::removeNode(_network, nodeId);  // ValueTree first
-  _engine.deleteNode(nodeId);                  // Engine second
+  commitEdit();
+  _engine.deleteNode(nodeId);  // Engine second
   resetNodeQuantiserToDefaults(nodeId);
   _engine.doQueuedActions();
 
@@ -225,6 +229,7 @@ void NetworkController::clear() {
   root.setProperty(NetworkState::Props::freq, _canonicalRootFreq, nullptr);
   setNodeParameterDefaults(root);
   _soloedNodes.clear();
+  resetMorph(false);
   _engine.clear();
   _engine.doQueuedActions();
   publishMixerSnapshot();
@@ -234,6 +239,7 @@ void NetworkController::clear() {
 void NetworkController::rebuild(const juce::ValueTree& newRoot) {
   using namespace NetworkState;
 
+  publishPlan(false);
   _engine.clear();  // back to single root (defaults)
   _engine.doQueuedActions();
 
@@ -246,7 +252,8 @@ void NetworkController::rebuild(const juce::ValueTree& newRoot) {
     rootFreq = _canonicalRootFreq > 0.0 ? _canonicalRootFreq : 2.0;
   _canonicalRootFreq = rootFreq;
   _engine.setNodeFrequency(0, rootFreq, false);
-  // Engine setters are queued: run them so that the root is read back correctly.
+  // Engine setters are queued: run them so that the root is read back
+  // correctly.
   _engine.doQueuedActions();
 
   // Version-1 presets stored absolute child Hz; version 2 stores multiples.
@@ -351,6 +358,7 @@ void NetworkController::rebuild(const juce::ValueTree& newRoot) {
   if (loadedRoot.isValid())
     loadedRoot.setProperty(Props::freq, rootFreq, nullptr);
   _soloedNodes.clear();
+  resetMorph(true);
   publishMixerSnapshot();
 }
 
@@ -378,6 +386,7 @@ void NetworkController::addConnection(int from, int to) {
       _config.newConnWeightScale);          // ValueTree first
   _engine.setConnection(from, to, weight);  // Engine second
   _engine.doQueuedActions();
+  commitEdit();
 }
 
 void NetworkController::removeConnection(int from, int to) {
@@ -390,6 +399,7 @@ void NetworkController::removeConnection(int from, int to) {
     throw std::runtime_error("cannot remove connection to parent");
 
   NetworkState::removeConnection(target, from);
+  commitEdit();
   _engine.removeConnection(from, to);
   _engine.doQueuedActions();
 }
@@ -407,6 +417,7 @@ void NetworkController::setConnectionScaleFactor(int from,
   conn.setProperty(NetworkState::Props::scaleFactor, scale, nullptr);
   recomputeConnectionWeight(from, to);
   _engine.doQueuedActions();
+  commitEdit();
 }
 
 bool NetworkController::getIsConnected(int from, int to) const {
@@ -441,6 +452,7 @@ void NetworkController::updateConnectionPhase(int from, int to, double phase) {
     conn.setProperty(NetworkState::Props::phase, phase, nullptr);
   _engine.setConnectionPhaseOffset(from, to, phase);
   _engine.doQueuedActions();
+  commitEdit();
 }
 
 // node parameters (Phase 5 menus) ----------------------------------------
@@ -461,6 +473,7 @@ void NetworkController::setNodeFrequency(int nodeId,
 
   _engine.setNodeFrequency(static_cast<unsigned>(nodeId), freq, inherit);
   _engine.doQueuedActions();
+  commitEdit();
   notifyNetworkChanged();
 }
 
@@ -478,6 +491,7 @@ void NetworkController::setNodeFrequencyMultiple(int nodeId, double multiple) {
   const double absolute = (rootFreq > 0.0 ? rootFreq : 1.0) * multiple;
   _engine.setNodeFrequency(static_cast<unsigned>(nodeId), absolute, false);
   _engine.doQueuedActions();
+  commitEdit();
   notifyNetworkChanged();
 }
 
@@ -488,6 +502,7 @@ void NetworkController::setNodeSelfNoise(int nodeId, double amount) {
   node.setProperty(NetworkState::Props::noise, amount, nullptr);
   _engine.setNodeSelfNoise(static_cast<unsigned>(nodeId), amount);
   _engine.doQueuedActions();
+  commitEdit();
 }
 
 double NetworkController::getNodeSelfNoise(int nodeId) const {
@@ -504,6 +519,7 @@ void NetworkController::setNodePhaseOffset(int nodeId, double phase) {
   node.setProperty(NetworkState::Props::phaseOffset, phase, nullptr);
   _engine.setNodePhaseOffset(static_cast<unsigned>(nodeId), phase);
   _engine.doQueuedActions();
+  commitEdit();
 }
 
 double NetworkController::getNodePhaseOffset(int nodeId) const {
@@ -523,6 +539,7 @@ void NetworkController::setNodeSynchMode(int nodeId,
                    nullptr);
   _engine.setNodeSynchMode(static_cast<unsigned>(nodeId), mode);
   _engine.doQueuedActions();
+  commitEdit();
 }
 
 MatsuNode::synchMode NetworkController::getNodeSynchMode(int nodeId) const {
@@ -644,6 +661,7 @@ void NetworkController::setNodeQuantiseAmount(int nodeId, float amount) {
   node.setProperty(NetworkState::Props::quantAmount, amount, nullptr);
   _engine.setQuantiseAmount(static_cast<unsigned>(nodeId), amount);
   _engine.doQueuedActions();
+  commitEdit();
   notifyNetworkChanged();
 }
 
@@ -746,6 +764,7 @@ double NetworkController::getConnectionPhase(int from, int to) const {
 // position + hit testing + focus ---------------------------------------
 void NetworkController::moveNode(int nodeId, juce::Point<float> pos) {
   setNodePosition(nodeId, pos);
+  commitEdit();
 }
 
 int NetworkController::isNodeAtPoint(juce::Point<float> pos) const {
@@ -934,6 +953,8 @@ void NetworkController::moveSelectedNodes(juce::Point<float> pos) {
     });
   }
   _engine.doQueuedActions();
+  if (!selected.empty())
+    commitEdit();
 }
 
 void NetworkController::moveAllNodes(juce::Point<float> pos) {
@@ -989,6 +1010,261 @@ double NetworkController::getNodeIntensity(int nodeId) const {
   if (nodeId < 0 || nodeId >= static_cast<int>(_flashEnvelopes.size()))
     return 0.0;
   return _flashEnvelopes[nodeId].getValue();
+}
+
+// A/B slider ------------------------------------------------------------------
+namespace {
+
+// Changes an end so that the value at s becomes `now`: both ends shift by the
+// same amount, and if one meets its limit the other makes up for it.
+void shiftBoth(double& a,
+               double& b,
+               double was,
+               double now,
+               double s,
+               double lo,
+               double hi) {
+  const double d = now - was;
+  if (a == b) {
+    a = b = std::clamp(now, lo, hi);
+    return;
+  }
+  a = std::clamp(a + d, lo, hi);
+  b = std::clamp((now - (1.0 - s) * a) / s, lo, hi);
+  a = std::clamp((now - s * b) / (1.0 - s), lo, hi);
+}
+
+void shiftBothPhases(double& a, double& b, double was, double now) {
+  if (a == b) {
+    a = b = now;
+    return;
+  }
+  const double d = Morph::phaseDifference(was, now);
+  a = Morph::wrapPhase(a + d);
+  b = Morph::wrapPhase(b + d);
+}
+
+}  // namespace
+
+void NetworkController::resetMorph(bool endASet) {
+  const juce::ScopedLock lock(_morphLock);
+  _shadow = Morph::readSettings(_network);
+  _morph.a = _morph.b = _shadow;
+  _morph.rule = {_config.nodeDistWeightScalingStart,
+                 _config.nodeDistWeightScalingLimit,
+                 _config.nodeDistWeightScalingExp};
+  _endSet = {endASet, false};
+  publishPlan(true);
+}
+
+void NetworkController::publishPlan(bool active) {
+  const bool differs = active && _morph.differs();
+  const juce::SpinLock::ScopedLockType lock(_planLock);
+  _planActive = differs;
+  _plan = _morph;
+  ++_planVersion;
+}
+
+void NetworkController::commitEdit() {
+  const juce::ScopedLock lock(_morphLock);
+  constexpr int N = NetworkSettings::N;
+  const NetworkSettings now = Morph::readSettings(_network);
+  const NetworkSettings was = _shadow;
+  const double s = _morphPosition;
+  const bool atA = s <= 0.0, atB = s >= 1.0;
+
+  if (!_endSet[0] && !_endSet[1])
+    _endSet[s < 0.5 ? 0 : 1] = true;
+  else if (atA)
+    _endSet[0] = true;
+  else if (atB)
+    _endSet[1] = true;
+
+  if (!(_endSet[0] && _endSet[1])) {
+    _morph.a = _morph.b = now;  // one end only: the other is its copy
+  } else {
+    NetworkSettings &a = _morph.a, &b = _morph.b;
+    const double maxWeight = _config.connectionWeightMax;
+
+    for (int i = 0; i < N; ++i) {
+      const NodeSettings &p = was.nodes[i], &q = now.nodes[i];
+      if (p.exists != q.exists) {  // the nodes are shared by A and B
+        a.nodes[i] = b.nodes[i] = q;
+      } else if (atA) {
+        a.nodes[i] = q;
+      } else if (atB) {
+        b.nodes[i] = q;
+      } else if (q.exists) {
+        NodeSettings &x = a.nodes[i], &y = b.nodes[i];
+        if (p.x != q.x)
+          shiftBoth(x.x, y.x, p.x, q.x, s, -10.0, 10.0);
+        if (p.y != q.y)
+          shiftBoth(x.y, y.y, p.y, q.y, s, -10.0, 10.0);
+        if (p.freq != q.freq)
+          shiftBoth(x.freq, y.freq, p.freq, q.freq, s, 0.01, 100.0);
+        if (p.noise != q.noise)
+          shiftBoth(x.noise, y.noise, p.noise, q.noise, s, 0.0, 1.0);
+        if (p.quantAmount != q.quantAmount)
+          shiftBoth(x.quantAmount, y.quantAmount, p.quantAmount, q.quantAmount,
+                    s, 0.0, 1.0);
+        if (p.phase != q.phase)
+          shiftBothPhases(x.phase, y.phase, p.phase, q.phase);
+        if (p.synchMode != q.synchMode)
+          (s < 0.5 ? x : y).synchMode = q.synchMode;
+      }
+    }
+    for (int to = 0; to < N; ++to)
+      for (int from = 0; from < N; ++from) {
+        const ConnectionSettings &p = was.conns[to][from],
+                                 &q = now.conns[to][from];
+        ConnectionSettings &x = a.conns[to][from], &y = b.conns[to][from];
+        const bool isNew = p.exists != q.exists;
+        if (isNew) {
+          x = y = q;
+        } else if (atA) {
+          x = q;
+        } else if (atB) {
+          y = q;
+        } else if (q.exists) {
+          if (p.scale != q.scale)
+            shiftBoth(x.scale, y.scale, p.scale, q.scale, s, 0.0,
+                      std::max({maxWeight, x.scale, y.scale}));
+          if (p.phase != q.phase)
+            shiftBothPhases(x.phase, y.phase, p.phase, q.phase);
+        }
+        // Weights of an end that is not on screen follow from its own layout.
+        if (q.exists && (isNew || (!atA && !atB && p.weight != q.weight))) {
+          if (!atA)
+            x.weight = _morph.rule.weight(a.nodes[from], a.nodes[to], x.scale);
+          if (!atB)
+            y.weight = _morph.rule.weight(b.nodes[from], b.nodes[to], y.scale);
+        }
+      }
+    if (!atA && !atB)
+      Morph::writeSettings(_network, _morph.at(s));
+  }
+  _shadow = Morph::readSettings(_network);
+  publishPlan(true);
+}
+
+bool NetworkController::setMorphPosition(double s) {
+  const juce::ScopedLock lock(_morphLock);
+  s = Morph::clampPosition(s);
+  if (s == _morphPosition)
+    return false;
+  _morphPosition = s;
+  if (!_morph.differs())
+    return false;
+  Morph::writeSettings(_network, _morph.at(s));
+  _shadow = Morph::readSettings(_network);
+  return true;
+}
+
+void NetworkController::copyMorphEnd(int from, int to) {
+  if (from == to)
+    return;
+  const juce::ScopedLock lock(_morphLock);
+  (to == 0 ? _morph.a : _morph.b) = from == 0 ? _morph.a : _morph.b;
+  _endSet = {from == 0, from == 1};
+  Morph::writeSettings(_network, _morph.at(_morphPosition));
+  _shadow = Morph::readSettings(_network);
+  publishPlan(true);
+}
+
+bool NetworkController::doesMorphMoveNodeParams(int nodeId) const {
+  if (nodeId < 0 || nodeId >= NetworkState::kMaxNodes)
+    return false;
+  const juce::ScopedLock lock(_morphLock);
+  const NodeSettings &a = _morph.a.nodes[nodeId], &b = _morph.b.nodes[nodeId];
+  return a.freq != b.freq || a.quantAmount != b.quantAmount;
+}
+
+void NetworkController::appendMorphState(juce::ValueTree state) const {
+  const juce::ScopedLock lock(_morphLock);
+  // A preset always has an A or a B.
+  if (_endSet[0] || !_endSet[1])
+    state.appendChild(Morph::toTree(_morph.a, "StateA"), nullptr);
+  if (_endSet[1])
+    state.appendChild(Morph::toTree(_morph.b, "StateB"), nullptr);
+}
+
+void NetworkController::restoreMorphState(const juce::ValueTree& state,
+                                          double s) {
+  const juce::ScopedLock lock(_morphLock);
+  const juce::ValueTree a = state.getChildWithName("StateA");
+  const juce::ValueTree b = state.getChildWithName("StateB");
+  _morphPosition = Morph::clampPosition(s);
+  if (a.isValid() || b.isValid()) {
+    const NetworkSettings network = Morph::readSettings(_network);
+    _morph.a = Morph::fromTree(a.isValid() ? a : b, network);
+    _morph.b = Morph::fromTree(b.isValid() ? b : a, network);
+    _endSet = {a.isValid(), b.isValid()};
+  }
+  Morph::writeSettings(_network, _morph.at(_morphPosition));
+  _shadow = Morph::readSettings(_network);
+  publishPlan(true);
+}
+
+void NetworkController::applyMorphToEngine(double s, bool refresh) {
+  // Holding the lock while queueing keeps these actions ahead of any removal
+  // that the message thread queues next. If it is taken, the next block does
+  // it.
+  const juce::SpinLock::ScopedTryLockType lock(_planLock);
+  if (!lock.isLocked())
+    return;
+  s = Morph::clampPosition(s);
+  const bool newPlan = _planVersion != _appliedVersion;
+  if (!newPlan && s == _appliedPosition && !refresh)
+    return;
+  const bool wasActive = _appliedPosition >= 0.0;
+  _appliedVersion = _planVersion;
+  if (!_planActive) {
+    // A and B are the same, so the tree and the engine already agree, unless
+    // they have just become the same (A copied to B or the reverse).
+    _appliedPosition = -1.0;
+    if (!wasActive)
+      return;
+  } else {
+    _appliedPosition = s;
+  }
+
+  constexpr int N = NetworkSettings::N;
+  const NetworkSettings now = _plan.at(s);
+  const double root = _engine.getNodeFrequency(0);
+  const double rootFreq = root > 0.0 ? root : 1.0;
+  for (int i = 1; i < N; ++i)
+    if (now.nodes[i].exists)
+      _engine.setNodeFrequency(static_cast<unsigned>(i),
+                               rootFreq * now.nodes[i].freq, false);
+  // After the frequencies, which the engine's weights and delays depend on.
+  for (int i = 0; i < N; ++i) {
+    const NodeSettings& n = now.nodes[i];
+    if (!n.exists) {
+      _appliedSynch[i] = -1;
+      continue;
+    }
+    const unsigned id = static_cast<unsigned>(i);
+    for (int from = 0; from < N; ++from) {
+      const ConnectionSettings& c = now.conns[i][from];
+      if (!c.exists)
+        continue;
+      _engine.setConnection(static_cast<unsigned>(from), id, c.weight);
+      _engine.setConnectionPhaseOffset(static_cast<unsigned>(from), id,
+                                       c.phase);
+    }
+    // A node that never had an offset must not get one of 0 (see rebuild()).
+    if (n.phase > 0.0 || _engine.getNodePhaseOffset(id) > 0.0)
+      _engine.setNodePhaseOffset(id, n.phase);
+    _engine.setNodeSelfNoise(id, n.noise);
+    if (i != NetworkState::kRootNodeId)
+      _engine.setQuantiseAmount(id, static_cast<float>(n.quantAmount));
+    // Setting the mode restarts "sync once", so only when it changes.
+    if (_appliedSynch[i] != n.synchMode) {
+      _appliedSynch[i] = n.synchMode;
+      _engine.setNodeSynchMode(id,
+                               static_cast<MatsuNode::synchMode>(n.synchMode));
+    }
+  }
 }
 
 // private helpers -------------------------------------------------------------

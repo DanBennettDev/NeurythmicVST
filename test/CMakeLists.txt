@@ -32,12 +32,14 @@ add_executable(NeurythmicTests
   source/RootBarTest.cpp
   source/StateIntegrityTest.cpp
   source/CalibrationTest.cpp
+  source/MorphTest.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/PluginProcessor.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/PluginEditor.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/ConfigManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/NetworkState.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/FlashEnvelope.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/NetworkController.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/NetworkMorph.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/PresetManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/MidiOutput.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/TempoSource.cpp
@@ -51,6 +53,7 @@ add_executable(NeurythmicTests
   ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/MixerChannel.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/MixerPanel.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/MainMenu.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../neurythmic_plugin/source/MorphBar.cpp
 )
 
 target_include_directories(NeurythmicTests PRIVATE

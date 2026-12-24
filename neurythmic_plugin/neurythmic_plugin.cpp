@@ -10,6 +10,7 @@
 #include "source/NetworkState.cpp"
 #include "source/FlashEnvelope.cpp"
 #include "source/NetworkController.cpp"
+#include "source/NetworkMorph.cpp"
 #include "source/PresetManager.cpp"
 #include "source/MidiOutput.cpp"
 #include "source/TempoSource.cpp"
@@ -23,3 +24,4 @@
 #include "source/MixerChannel.cpp"
 #include "source/MixerPanel.cpp"
 #include "source/MainMenu.cpp"
+#include "source/MorphBar.cpp"

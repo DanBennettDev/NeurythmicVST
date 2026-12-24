@@ -141,6 +141,7 @@ Expose via `juce::AudioProcessorValueTreeState`:
 | `masterVolume` | float | 0.0–1.0 | 0.8 | Master MIDI velocity scalar |
 | `velocityMode` | bool | — | amplitude | Constant vs amplitude-scaled velocity |
 | `routingMode` | choice | — | drum-machine | Drum machine (single channel) vs per-node channel |
+| `abMorph` | float | 0.0–1.0 | 0.0 | A/B slider: moves the network between the preset's two settings |
 
 - `internalTempo` is a derived read-only BPM display (`rootFreq * 60`), not a param.
 - `midiTriggerNote` (60) and `midiDrumChannel` (10) live in `settings.xml`/`ConfigManager`.

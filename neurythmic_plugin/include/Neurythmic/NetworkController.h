@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <functional>
 #include <map>
 #include <set>
@@ -12,6 +14,7 @@
 #include "FlashEnvelope.h"
 #include "MatsuokaEngine.h"
 #include "MixerSnapshot.h"
+#include "NetworkMorph.h"
 #include "NetworkState.h"
 
 /*
@@ -201,6 +204,29 @@ public:
   // restores connections and parameters.
   void rebuild(const juce::ValueTree& newRoot);
 
+  // A/B slider (see NetworkMorph.h). The tree always holds what plays now. An
+  // edit is stored in A when the slider is at A and in B when it is at B; in
+  // between it shifts both by the same amount. Until both ends have been
+  // edited, the one that has not is a copy of the other.
+  double getMorphPosition() const { return _morphPosition; }
+  // Moves the tree along; returns whether anything changed. The audio thread
+  // follows by itself through applyMorphToEngine(). Message thread.
+  bool setMorphPosition(double s);
+  bool hasMorphEnd(int end) const { return _endSet[end]; }  // 0: A, 1: B
+  void copyMorphEnd(int from, int to);
+  // Whether the slider moves this node's frequency or quantise amount.
+  bool doesMorphMoveNodeParams(int nodeId) const;
+  // <StateA> and <StateB> children of a preset: only the ends that are set.
+  void appendMorphState(juce::ValueTree state) const;
+  // Call after rebuild(). A missing end becomes a copy of the other one.
+  void restoreMorphState(const juce::ValueTree& state, double s);
+
+  // Audio thread, just before stepping: gives the engine the values for slider
+  // position s if they changed since the last call. `refresh` repeats it for an
+  // unchanged position (after a change of tempo). Does nothing while A and B
+  // are the same.
+  void applyMorphToEngine(double s, bool refresh);
+
 private:
   MatsuokaEngine& _engine;
   ConfigManager& _config;
@@ -224,6 +250,31 @@ private:
   // Last host-derived grid, applied immediately when a node opts in.
   MatsuokaEngine::gridType _lastHostGrid = MatsuokaEngine::gridType::_32nd;
   bool _lastHostGridValid = false;
+
+  // A/B slider state. The lock covers host automation of node parameters, which
+  // can arrive on another thread than the slider's own message-thread updates.
+  NetworkMorph _morph;
+  NetworkSettings _shadow;  // the tree's settings after the last known change
+  std::array<bool, 2> _endSet{false, false};
+  double _morphPosition = 0.0;
+  juce::CriticalSection _morphLock;
+
+  // Copy of _morph for the audio thread.
+  juce::SpinLock _planLock;
+  NetworkMorph _plan;
+  bool _planActive = false;
+  unsigned _planVersion = 0;
+  // Audio thread only.
+  unsigned _appliedVersion = 0;
+  double _appliedPosition = -1.0;
+  std::array<int, NetworkState::kMaxNodes> _appliedSynch{};
+
+  void resetMorph(bool endASet);
+  // Stores what an edit changed in the tree in A and/or B. Call it after a node
+  // or connection was added to the engine, but before one is removed from it, so
+  // that the audio thread never addresses something that is gone.
+  void commitEdit();
+  void publishPlan(bool active);
 
   int nextFreeNodeId() const;
   juce::Point<float> nodePosition(int nodeId) const;

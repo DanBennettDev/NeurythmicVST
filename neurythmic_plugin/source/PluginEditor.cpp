@@ -6,9 +6,11 @@ PluginEditor::PluginEditor(PluginProcessor& p)
       _processor(p),
       _networkView(_processor.getController()),
       _presets(_processor.getController(), &_processor),
-      _mainMenu(_processor.getController(), _presets, _processor) {
+      _mainMenu(_processor.getController(), _presets, _processor),
+      _morphBar(_processor.getController(), _processor) {
   addAndMakeVisible(_networkView);
   addAndMakeVisible(_mainMenu);
+  addAndMakeVisible(_morphBar);
   addAndMakeVisible(_showMenuButton);
 
   _showMenuButton.onClick = [this] {
@@ -33,13 +35,14 @@ void PluginEditor::paint(juce::Graphics& g) {
 }
 
 void PluginEditor::resized() {
+  auto area = getLocalBounds();
+  if (_mainMenu.isVisible())
+    _mainMenu.setBounds(area.removeFromRight(MainMenu::kWidth));
+  _morphBar.setBounds(area.removeFromBottom(MorphBar::kHeight));
+  _networkView.setBounds(area);
   if (_mainMenu.isVisible()) {
-    _mainMenu.setBounds(getWidth() - MainMenu::kWidth, 0, MainMenu::kWidth,
-                        getHeight());
-    _networkView.setBounds(0, 0, getWidth() - MainMenu::kWidth, getHeight());
     _showMenuButton.setVisible(false);
   } else {
-    _networkView.setBounds(getLocalBounds());
     _showMenuButton.setBounds(getWidth() - 30, 0, 30, 26);
   }
   _networkView.update();
@@ -50,6 +53,7 @@ void PluginEditor::timerCallback() {
   // message-thread timer, so they keep working with the editor closed (and in
   // standalone, where isPlaying() is false). The editor only renders.
   _networkView.update();
+  _morphBar.refresh();
   if (_mainMenu.isVisible())
     _mainMenu.refresh();
 }

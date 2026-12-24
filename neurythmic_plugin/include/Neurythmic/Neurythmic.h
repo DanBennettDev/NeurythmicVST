@@ -19,3 +19,5 @@
 #include "NodeMenu.h"
 #include "ConnectionMenu.h"
 #include "MainMenu.h"
+#include "MorphBar.h"
+#include "NetworkMorph.h"
